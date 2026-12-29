@@ -6047,6 +6047,10 @@ private slots:
         QTest::keyClick(window, '?');
         QTRY_VERIFY(help->property("opened").toBool());
         QCOMPARE(firstGroup(), QString("Library"));
+        QTest::keyClick(window, Qt::Key_Question, Qt::ShiftModifier);
+        QTRY_VERIFY(!help->property("visible").toBool());
+        QTest::keyClick(window, Qt::Key_Question, Qt::ShiftModifier);
+        QTRY_VERIFY(help->property("opened").toBool());
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!help->property("visible").toBool());
 

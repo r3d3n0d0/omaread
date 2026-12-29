@@ -143,7 +143,7 @@ Popup {
     focus: true
     // A modal popup keeps the window's shortcuts from the keys, so ? is
     // here again to put it away.
-    Shortcut { sequences: ["?", "Shift+/"]; enabled: help.opened; onActivated: help.close() }
+    Shortcut { sequences: ["?", "Shift+?", "Shift+/"]; enabled: help.opened; onActivated: help.close() }
     // And Escape, which the popup itself hears only while it has the focus.
     Shortcut { sequence: "Escape"; enabled: help.opened; onActivated: help.close() }
     padding: 24
