@@ -517,13 +517,17 @@ bool Book::loadJson(Error *error) {
                                          ln.html);
                     }
                 } else {
+                    const bool hadHeading = !headings.isEmpty();
                     for (const QString &h : headings)
-                        html += QString("<h3>%1</h3>").arg(h.toHtmlEscaped());
+                        html += QString("<h3 style=\"margin-top: 1qe; margin-bottom: 0.2qe; font-size: 1qe\">%1</h3>")
+                                    .arg(h.toHtmlEscaped());
                     const QString rendered = renderLibrarySlice(text, spans, 0, textLen);
                     if (isQuote)
                         html += QString("<blockquote><p>%1</p></blockquote>").arg(rendered);
                     else if (isCentered)
                         html += QString("<p style=\"text-align: center\">%1</p>").arg(rendered);
+                    else if (hadHeading)
+                        html += QString("<p style=\"margin-top: 0.2qe\">%1</p>").arg(rendered);
                     else
                         html += QString("<p>%1</p>").arg(rendered);
                 }
