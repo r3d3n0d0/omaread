@@ -281,7 +281,7 @@ public:
     static QStringList progressModes() { return {"chapter", "book", "page", "percent", "none"}; }
     static constexpr double defaultWordsPerMinute = 250;
     QString libraryView() const { return m_libraryView; }
-    void setLibraryView(const QString &view) { setChoice(&m_libraryView, view, {"grid", "list", "shelf", "display"}); }
+    void setLibraryView(const QString &view) { setChoice(&m_libraryView, view, {"catalog", "grid", "list", "shelf", "display"}); }
     static QStringList spineStyles() { return {"printed", "cover", "wash", "cloth"}; }
     QString spineStyle() const { return m_spineStyle; }
     void setSpineStyle(const QString &style) { setChoice(&m_spineStyle, style, spineStyles()); }

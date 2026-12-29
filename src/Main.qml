@@ -153,7 +153,7 @@ ApplicationWindow {
     // from a book, as Space held on a shelf needs them to come to it, not to
     // the window, nor to a book put away.
     onBrowsingChanged: if (browsing && !searchOpen) library.forceActiveFocus()
-    readonly property bool shelfKeys: browsing && !shelfSearch.activeFocus
+    readonly property bool shelfKeys: browsing && !shelfSearch.activeFocus && !catalogView.editing
 
     // Hyprland sizes a new window once it's on screen, so the first frames
     // are laid out at the size asked for and then again at the real one. The
@@ -621,7 +621,8 @@ ApplicationWindow {
     function sharesTitle(book) {
         return sharedTitles[(book.title || "").toLowerCase() + "\n" + (book.author || "").toLowerCase()] === true
     }
-    readonly property var shelfView: backend.libraryView === "grid" ? shelfGrid
+    readonly property var shelfView: backend.libraryView === "catalog" ? catalogView
+                                   : backend.libraryView === "grid" ? shelfGrid
                                    : backend.libraryView === "shelf" || backend.libraryView === "display" ? bookshelf : shelfList
     function sortName(sort) {
         return sort === "title" ? qsTr("Title") : sort === "author" ? qsTr("Author")
@@ -659,7 +660,7 @@ ApplicationWindow {
                                           .filter(t => t !== "").join(" · ")
     // Covers, a list, a bookshelf of spines, or one of covers, in turn.
     function nextView() {
-        const views = ["grid", "list", "shelf", "display"]
+        const views = ["grid", "list", "shelf", "display", "catalog"]
         backend.libraryView = views[(views.indexOf(backend.libraryView) + 1) % views.length]
     }
     function spineName(style) {
@@ -697,7 +698,11 @@ ApplicationWindow {
         backend.forgetPath(book.path)
         say(qsTr("Removed “%1”").arg(title), () => backend.unforget())
     }
-    function shelfBook() { return shelf[Math.max(0, Math.min(shelfView.currentIndex, shelf.length - 1))] }
+    function shelfBook() {
+        if (backend.libraryView === "catalog")
+            return catalogView.currentBook
+        return shelf[Math.max(0, Math.min(shelfView.currentIndex, shelf.length - 1))]
+    }
     // On the bookshelf, a book is taken down and opened, unless pages are
     // set to change at once, when the book does too.
     // The library's menu, at the pointer: for the book at index, or, at -1,
@@ -746,6 +751,10 @@ ApplicationWindow {
     }
     function leaveOverview() { overview = false }
     function openShelf(fromAfar) {
+        if (backend.libraryView === "catalog") {
+            catalogView.activate()
+            return
+        }
         const book = shelfBook()
         if (!book || opening.running)
             return
@@ -802,6 +811,10 @@ ApplicationWindow {
 
     function moveShelf(key) {
         const view = shelfView
+        if (view === catalogView) {
+            catalogView.move(key)
+            return
+        }
         if (view === bookshelf) {
             bookshelf.move(key, rightToLeft)
             if (view.count > 0 && !win.undo && !shelfFindBar.visible) {
@@ -1599,7 +1612,18 @@ ApplicationWindow {
     Shortcut { sequence: "T"; enabled: backend.open && !win.busy; onActivated: contents.open() }
     Shortcut { sequence: "Ctrl+N"; enabled: backend.open && !win.busy; onActivated: notebook.open() }
     Shortcut { sequence: "G"; enabled: win.reading; onActivated: skim.open() }
-    Shortcut { sequences: ["/", StandardKey.Find]; enabled: win.shelfKeys && backend.library.length > 0; onActivated: { win.searchOpen = true; shelfSearch.forceActiveFocus() } }
+    Shortcut {
+        sequences: ["/", StandardKey.Find]
+        enabled: win.shelfKeys && backend.library.length > 0
+        onActivated: {
+            if (backend.libraryView === "catalog") {
+                catalogView.focusSearch()
+            } else {
+                win.searchOpen = true
+                shelfSearch.forceActiveFocus()
+            }
+        }
+    }
     Shortcut { sequences: ["/", StandardKey.Find]; enabled: backend.open && settled && !help.opened && !contents.visible && !notebook.visible && !skim.visible && !settings.visible; onActivated: win.startFinding() }
     Shortcut { sequences: ["N", StandardKey.FindNext]; enabled: win.reading && backend.hitCount > 0; onActivated: backend.nextHit() }
     Shortcut { sequences: ["Shift+N", StandardKey.FindPrevious]; enabled: win.reading && backend.hitCount > 0; onActivated: backend.previousHit() }
@@ -1624,15 +1648,15 @@ ApplicationWindow {
     Shortcut { sequence: "Up"; enabled: win.shelfKeys; onActivated: win.moveShelf(Qt.Key_Up) }
     Shortcut { sequence: "Left"; enabled: win.shelfKeys; onActivated: win.moveShelf(Qt.Key_Left) }
     Shortcut { sequence: "Right"; enabled: win.shelfKeys; onActivated: win.moveShelf(Qt.Key_Right) }
-    Shortcut { sequence: "Home"; enabled: win.shelfKeys && bookshelf.visible; onActivated: win.moveShelf(Qt.Key_Home) }
-    Shortcut { sequence: "End"; enabled: win.shelfKeys && bookshelf.visible; onActivated: win.moveShelf(Qt.Key_End) }
-    Shortcut { sequence: "PgUp"; enabled: win.shelfKeys && bookshelf.visible; onActivated: win.moveShelf(Qt.Key_PageUp) }
-    Shortcut { sequence: "PgDown"; enabled: win.shelfKeys && bookshelf.visible; onActivated: win.moveShelf(Qt.Key_PageDown) }
-    Shortcut { sequences: ["Return", "Enter"]; enabled: win.shelfKeys && win.shelf.length > 0; onActivated: win.openShelf() }
-    Shortcut { sequence: "Delete"; enabled: win.shelfKeys && win.shelf.length > 0; onActivated: win.forget(win.shelfBook()) }
+    Shortcut { sequence: "Home"; enabled: win.shelfKeys && (bookshelf.visible || catalogView.visible); onActivated: win.moveShelf(Qt.Key_Home) }
+    Shortcut { sequence: "End"; enabled: win.shelfKeys && (bookshelf.visible || catalogView.visible); onActivated: win.moveShelf(Qt.Key_End) }
+    Shortcut { sequence: "PgUp"; enabled: win.shelfKeys && (bookshelf.visible || catalogView.visible); onActivated: win.moveShelf(Qt.Key_PageUp) }
+    Shortcut { sequence: "PgDown"; enabled: win.shelfKeys && (bookshelf.visible || catalogView.visible); onActivated: win.moveShelf(Qt.Key_PageDown) }
+    Shortcut { sequences: ["Return", "Enter"]; enabled: win.shelfKeys && (backend.libraryView === "catalog" ? catalogView.count > 0 : win.shelf.length > 0); onActivated: win.openShelf() }
+    Shortcut { sequence: "Delete"; enabled: win.shelfKeys && win.shelfBook() !== null && win.shelf.length > 0; onActivated: win.forget(win.shelfBook()) }
     Shortcut {
         sequence: "M"
-        enabled: win.shelfKeys && win.shelf.length > 0
+        enabled: win.shelfKeys && win.shelfBook() !== null && win.shelf.length > 0
         onActivated: {
             // Read before the change: the book is the library's own entry,
             // and reads as changed once it is.
@@ -1992,6 +2016,31 @@ ApplicationWindow {
                             }
                         }
 
+                        CatalogView {
+                            id: catalogView
+                            objectName: "catalogView"
+                            anchors.fill: parent
+                            visible: backend.libraryView === "catalog"
+                            books: backend.library
+                            uiSize: win.uiSize
+                            foreground: theme.foreground
+                            background: theme.background
+                            muted: win.muted
+                            edge: win.edge
+                            panel: win.panel
+                            accent: theme.accent
+                            selection: theme.colors.selection
+                            selectionInk: win.selectionInk
+                            readingFont: prose.font.family
+                            onOpenBook: path => backend.openFile(path)
+                            onContextMenuRequested: (book, item, x, y) => {
+                                shelfMenu.book = book
+                                const beside = 2
+                                const fits = item.mapToItem(null, x, y).x + beside + shelfMenu.width <= win.width
+                                shelfMenu.popup(item, fits ? x + beside : x - beside - shelfMenu.width, y)
+                            }
+                        }
+
                         Bookshelf {
                             id: bookshelf
                             objectName: "bookshelf"
@@ -2136,8 +2185,9 @@ ApplicationWindow {
                                     radius: theme.radius
                                 }
                                 Repeater {
-                                    model: [{ key: "grid", name: qsTr("Covers") }, { key: "list", name: qsTr("List") },
-                                            { key: "shelf", name: qsTr("Shelf") }, { key: "display", name: qsTr("Covers on a shelf") }]
+                                    model: [{ key: "catalog", name: qsTr("Catalog") }, { key: "grid", name: qsTr("Covers") },
+                                            { key: "list", name: qsTr("List") }, { key: "shelf", name: qsTr("Shelf") },
+                                            { key: "display", name: qsTr("Covers on a shelf") }]
                                     delegate: MenuItem {
                                         required property var modelData
                                         text: modelData.name

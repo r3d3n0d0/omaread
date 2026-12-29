@@ -168,7 +168,7 @@ bool Backend::readState() {
     m_wordsPerMinute = std::clamp(state.value("wordsPerMinute").toDouble(defaultWordsPerMinute), 80.0, 900.0);
     if (const QString value = state.value("progressShows").toString(); progressModes().contains(value))
         m_progressShows = value;
-    if (const QString value = state.value("libraryView").toString(); QStringList{"grid", "list", "shelf", "display"}.contains(value))
+    if (const QString value = state.value("libraryView").toString(); QStringList{"catalog", "grid", "list", "shelf", "display"}.contains(value))
         m_libraryView = value;
     if (const QString value = state.value("spineStyle").toString(); spineStyles().contains(value))
         m_spineStyle = value;

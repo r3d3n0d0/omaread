@@ -6435,7 +6435,10 @@ private slots:
         QTest::keyClick(window, Qt::Key_V);
         QCOMPARE(backend.libraryView(), QString("display"));
         QVERIFY(bookshelf->property("faceOut").toBool());
-        // Round to the covers, and on to the list.
+        // Round to the catalog, then covers, and on to the list.
+        QTest::keyClick(window, Qt::Key_V);
+        QCOMPARE(backend.libraryView(), QString("catalog"));
+        QVERIFY(item(window->contentItem(), "catalogView")->isVisible());
         QTest::keyClick(window, Qt::Key_V);
         QCOMPARE(backend.libraryView(), QString("grid"));
         QTest::keyClick(window, Qt::Key_V);
