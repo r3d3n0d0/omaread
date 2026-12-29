@@ -1,17 +1,77 @@
 #include "book.h"
 
+#include <QBuffer>
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QImageReader>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
 #include <QSet>
 
+#include <sys/stat.h>
+
 #include <algorithm>
 
 namespace {
+
+constexpr qint64 maxJsonBookBytes = 32ll * 1024 * 1024;
+constexpr qint64 maxImageBytes = 16ll * 1024 * 1024;
+
+bool isRegularFileUnder(const QString &rootCanonical, const QString &candidatePath, qint64 maxBytes) {
+    if (rootCanonical.isEmpty() || candidatePath.isEmpty())
+        return false;
+    struct stat st {};
+    if (::stat(QFile::encodeName(candidatePath).constData(), &st) != 0 || !S_ISREG(st.st_mode))
+        return false;
+    if (st.st_size <= 0 || st.st_size > maxBytes)
+        return false;
+    const QString canonical = QFileInfo(candidatePath).canonicalFilePath();
+    if (canonical.isEmpty())
+        return false;
+    const QString prefix = rootCanonical.endsWith('/') ? rootCanonical : rootCanonical + '/';
+    return canonical.startsWith(prefix);
+}
+
+bool isSafeRelativePath(const QString &relPath) {
+    if (relPath.isEmpty() || relPath.startsWith('/') || relPath.startsWith('\\'))
+        return false;
+    const QString normalized = QString(relPath).replace('\\', '/');
+    const QStringList parts = normalized.split('/', Qt::SkipEmptyParts);
+    for (const QString &part : parts) {
+        if (part == u".." || part.contains(':'))
+            return false;
+    }
+    return !parts.isEmpty();
+}
+
+bool isValidRasterImage(const QByteArray &data) {
+    if (data.isEmpty())
+        return false;
+    QByteArray copy = data;
+    QBuffer buffer(&copy);
+    buffer.open(QIODevice::ReadOnly);
+    QImageReader reader(&buffer);
+    const QByteArray format = reader.format().toLower();
+    return !format.isEmpty() && !format.startsWith("svg") && reader.size().isValid();
+}
+
+QByteArray readSafeImage(const QString &rootCanonical, const QStringList &candidates) {
+    for (const QString &candidate : candidates) {
+        if (!isRegularFileUnder(rootCanonical, candidate, maxImageBytes))
+            continue;
+        QFile f(candidate);
+        if (!f.open(QIODevice::ReadOnly))
+            continue;
+        const QByteArray data = f.read(maxImageBytes + 1);
+        if (data.size() <= maxImageBytes && isValidRasterImage(data))
+            return data;
+    }
+    return {};
+}
 
 // Render plain text with [start, end, style] spans ("i", "b", "sc") and
 // optional [^N] footnote markers into safe HTML for omaread's rich-text view.
@@ -91,7 +151,7 @@ QString renderStructuredText(const QString &text, const QJsonArray &spans, int s
             }
             linked += QString("<a href=\"omaread:%1#%2\"><sup>[%3]</sup></a>").arg(sectionIndex).arg(frag, num);
         } else {
-            linked += QString("<sup>[%1]</sup>").arg(num);
+            linked += m.captured(0);
         }
         pos = m.capturedEnd();
     }
@@ -165,31 +225,41 @@ QString renderLibrarySlice(const QString &text, const QJsonArray &spans, int fro
 QByteArray findCoverBytes(const QString &jsonPath, const QString &coverField) {
     const QFileInfo fi(jsonPath);
     const QDir dir = fi.absoluteDir();
+    const QString rootCanonical = dir.canonicalPath();
+    if (rootCanonical.isEmpty())
+        return {};
     QStringList candidates;
-    if (!coverField.isEmpty()) {
-        if (QFileInfo(coverField).isAbsolute())
-            candidates << coverField;
-        else {
-            candidates << dir.filePath(coverField)
-                       << dir.filePath(QStringLiteral("../") + coverField)
-                       << dir.filePath(QStringLiteral("../../") + coverField);
-            const QString fileName = QFileInfo(coverField).fileName();
+    if (isSafeRelativePath(coverField)) {
+        candidates << dir.filePath(coverField);
+        const QString fileName = QFileInfo(coverField).fileName();
+        if (isSafeRelativePath(fileName)) {
             candidates << dir.filePath(fileName)
-                       << dir.filePath(QStringLiteral("covers/") + fileName)
-                       << dir.filePath(QStringLiteral("../covers/") + fileName);
+                       << dir.filePath(QStringLiteral("covers/") + fileName);
         }
     }
     candidates << dir.filePath(QStringLiteral("cover.jpg"))
+               << dir.filePath(QStringLiteral("cover.jpeg"))
                << dir.filePath(QStringLiteral("cover.png"))
+               << dir.filePath(QStringLiteral("cover.webp"))
                << dir.filePath(fi.completeBaseName() + QStringLiteral(".jpg"))
                << dir.filePath(fi.completeBaseName() + QStringLiteral(".png"));
 
-    for (const QString &cand : candidates) {
-        QFile f(cand);
-        if (f.exists() && f.open(QIODevice::ReadOnly))
-            return f.readAll();
-    }
-    return {};
+    return readSafeImage(rootCanonical, candidates);
+}
+
+QByteArray findInlineImageBytes(const QString &jsonPath, const QString &imageField) {
+    if (!isSafeRelativePath(imageField))
+        return {};
+    const QFileInfo fi(jsonPath);
+    const QDir dir = fi.absoluteDir();
+    const QString rootCanonical = dir.canonicalPath();
+    if (rootCanonical.isEmpty())
+        return {};
+    QStringList candidates{dir.filePath(imageField)};
+    const QString fileName = QFileInfo(imageField).fileName();
+    if (isSafeRelativePath(fileName))
+        candidates << dir.filePath(fileName) << dir.filePath(QStringLiteral("images/") + fileName);
+    return readSafeImage(rootCanonical, candidates);
 }
 
 // Structured-section book JSON: { title, author?, subtitle?, date?, series?, series_index?,
@@ -203,37 +273,71 @@ bool isStructuredBookJson(const QJsonObject &obj) {
     return sections[0].toObject().value(QStringLiteral("blocks")).isArray();
 }
 
-// omarchy-library JSON: { id, author, cover?, books: [...], chapterTitles: {...}, chapters: [...] }.
+// Validate omarchy-library JSON structure strictly.
 bool isOmarchyLibraryJson(const QJsonObject &obj) {
-    return obj.contains(QStringLiteral("chapters")) && obj.value(QStringLiteral("chapters")).isArray()
-        && obj.contains(QStringLiteral("books")) && obj.value(QStringLiteral("books")).isArray();
+    const QJsonValue booksVal = obj.value(QStringLiteral("books"));
+    const QJsonValue chaptersVal = obj.value(QStringLiteral("chapters"));
+    if (!booksVal.isArray() || !chaptersVal.isArray())
+        return false;
+    const QJsonArray books = booksVal.toArray();
+    const QJsonArray chapters = chaptersVal.toArray();
+    if (books.isEmpty() || chapters.isEmpty())
+        return false;
+    const QJsonArray firstBook = books[0].toArray();
+    if (firstBook.size() < 4 || !firstBook[0].isString() || firstBook[0].toString().trimmed().isEmpty()
+        || !firstBook[1].isString() || firstBook[1].toString().trimmed().isEmpty()
+        || !firstBook[3].isDouble() || firstBook[3].toInt() < 1)
+        return false;
+    for (const QJsonValue &chVal : chapters) {
+        if (!chVal.isArray())
+            return false;
+        const QJsonArray ch = chVal.toArray();
+        if (ch.isEmpty())
+            continue;
+        const QJsonArray passage = ch[0].toArray();
+        return passage.size() >= 3 && passage[2].isString();
+    }
+    return false;
 }
 
 } // namespace
 
 bool Book::isJsonBook(const QString &path) {
+    struct stat st {};
+    if (::stat(QFile::encodeName(path).constData(), &st) != 0 || !S_ISREG(st.st_mode))
+        return false;
+    if (st.st_size <= 0 || st.st_size > maxJsonBookBytes)
+        return false;
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly))
         return false;
-    const QByteArray head = file.read(4096);
-    if (head.contains("\"sections\"") && head.contains("\"blocks\"") && head.contains("\"title\""))
-        return true;
-    if (head.contains("\"chapters\"") && head.contains("\"books\""))
-        return true;
-    // Long metadata headers (such as chapterTitles) can push chapters/sections past 4 KB.
-    if (file.size() <= 8 * 1024 * 1024) {
-        const QJsonDocument doc = QJsonDocument::fromJson(head + file.readAll());
-        if (doc.isObject())
-            return isStructuredBookJson(doc.object()) || isOmarchyLibraryJson(doc.object());
-    }
-    return false;
+    const QByteArray data = file.read(maxJsonBookBytes + 1);
+    if (data.size() > maxJsonBookBytes)
+        return false;
+    const bool maybeStructured = data.contains("\"sections\"") && data.contains("\"blocks\"") && data.contains("\"title\"");
+    const bool maybeLibrary = data.contains("\"books\"") && data.contains("\"chapters\"");
+    if (!maybeStructured && !maybeLibrary)
+        return false;
+    QJsonParseError parseError;
+    const QJsonDocument doc = QJsonDocument::fromJson(data, &parseError);
+    if (parseError.error != QJsonParseError::NoError || !doc.isObject())
+        return false;
+    const QJsonObject obj = doc.object();
+    return isStructuredBookJson(obj) || isOmarchyLibraryJson(obj);
 }
 
 bool Book::readJsonSeries(const QString &path, QString *series, double *index) {
+    struct stat st {};
+    if (::stat(QFile::encodeName(path).constData(), &st) != 0 || !S_ISREG(st.st_mode))
+        return false;
+    if (st.st_size <= 0 || st.st_size > maxJsonBookBytes)
+        return false;
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly))
         return false;
-    const QByteArray data = file.size() <= 8 * 1024 * 1024 ? file.readAll() : file.read(4096);
+    const QByteArray data = file.read(maxJsonBookBytes + 1);
+    if (data.size() > maxJsonBookBytes || !data.contains("\"series\""))
+        return false;
     const QJsonDocument doc = QJsonDocument::fromJson(data);
     if (!doc.isObject())
         return false;
@@ -249,13 +353,27 @@ bool Book::readJsonSeries(const QString &path, QString *series, double *index) {
 }
 
 bool Book::loadJson(Error *error) {
+    struct stat st {};
+    if (::stat(QFile::encodeName(path).constData(), &st) != 0 || !S_ISREG(st.st_mode)) {
+        *error = Error::Unreadable;
+        return false;
+    }
+    if (st.st_size <= 0 || st.st_size > maxJsonBookBytes) {
+        *error = Error::Unsupported;
+        return false;
+    }
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) {
         *error = Error::Unreadable;
         return false;
     }
+    const QByteArray data = file.read(maxJsonBookBytes + 1);
+    if (data.size() > maxJsonBookBytes) {
+        *error = Error::Unsupported;
+        return false;
+    }
     QJsonParseError parseError;
-    const QJsonDocument doc = QJsonDocument::fromJson(file.readAll(), &parseError);
+    const QJsonDocument doc = QJsonDocument::fromJson(data, &parseError);
     if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
         *error = Error::Unsupported;
         return false;
@@ -346,15 +464,18 @@ bool Book::loadJson(Error *error) {
 
     if (isOmarchyLibraryJson(root)) {
         const QJsonArray booksArr = root.value(QStringLiteral("books")).toArray();
-        QString bookId = root.value(QStringLiteral("id")).toString();
-        if (!booksArr.isEmpty()) {
+        const QJsonArray chapters = root.value(QStringLiteral("chapters")).toArray();
+        const QJsonObject chTitlesObj = root.value(QStringLiteral("chapterTitles")).toObject();
+        const bool multiBook = booksArr.size() > 1;
+
+        if (multiBook) {
+            const QString colTitle = root.value(QStringLiteral("name")).toString().trimmed();
+            if (!colTitle.isEmpty())
+                title = colTitle;
+        } else {
             const QJsonArray b0 = booksArr[0].toArray();
-            if (b0.size() >= 2) {
-                if (!b0[0].toString().isEmpty())
-                    bookId = b0[0].toString();
-                if (!b0[1].toString().isEmpty())
-                    title = b0[1].toString();
-            }
+            if (b0.size() >= 2 && !b0[1].toString().trimmed().isEmpty())
+                title = b0[1].toString().trimmed();
         }
         author = root.value(QStringLiteral("author")).toString().trimmed();
 
@@ -363,36 +484,72 @@ bool Book::loadJson(Error *error) {
             m_coverPath = QStringLiteral("cover");
         }
 
-        const QJsonObject chTitlesObj = root.value(QStringLiteral("chapterTitles")).toObject();
-        const QJsonArray chTitles = chTitlesObj.value(bookId).toArray();
-        const QJsonArray chapters = root.value(QStringLiteral("chapters")).toArray();
+        int chapterCursor = 0;
+        int imageCounter = 0;
+        for (int bIdx = 0; bIdx < booksArr.size() && chapterCursor < chapters.size(); ++bIdx) {
+            const QJsonArray bEntry = booksArr[bIdx].toArray();
+            if (bEntry.size() < 4)
+                continue;
+            const QString bookId = bEntry[0].toString().trimmed();
+            const QString bookName = bEntry[1].toString().trimmed();
+            const int count = std::max(0, bEntry[3].toInt());
+            const int firstChapter = bEntry.size() > 4 && bEntry[4].isDouble() ? bEntry[4].toInt(1) : 1;
+            const QJsonArray chTitles = chTitlesObj.value(bookId).toArray();
 
-        for (int cIdx = 0; cIdx < chapters.size(); ++cIdx) {
-            const QJsonArray verses = chapters[cIdx].toArray();
-            const QString chTitle = cIdx < chTitles.size()
-                ? chTitles[cIdx].toString().trimmed()
-                : QString("Chapter %1").arg(cIdx + 1);
+            bool addedBookToc = false;
+            for (int localIdx = 0; localIdx < count && chapterCursor < chapters.size(); ++localIdx, ++chapterCursor) {
+                const QJsonArray verses = chapters[chapterCursor].toArray();
+                const QString chTitle = localIdx < chTitles.size() && !chTitles[localIdx].toString().trimmed().isEmpty()
+                    ? chTitles[localIdx].toString().trimmed()
+                    : QCoreApplication::translate("Backend", "Chapter %1").arg(firstChapter + localIdx);
 
-            QString html;
-            if (cIdx == 0) {
-                html += QString("<h1 style=\"text-align: center\">%1</h1>").arg(title.toHtmlEscaped());
-                if (!author.isEmpty())
-                    html += QString("<p style=\"text-align: center; font-variant: small-caps\">%1</p>")
-                                .arg(author.toHtmlEscaped());
-                html += QStringLiteral("<hr/>");
-            }
-            if (!chTitle.isEmpty())
-                html += QString("<h2>%1</h2>").arg(chTitle.toHtmlEscaped());
+                QString html;
+                if (sections.isEmpty()) {
+                    html += QString("<h1 style=\"text-align: center\">%1</h1>").arg(title.toHtmlEscaped());
+                    if (!author.isEmpty())
+                        html += QString("<p style=\"text-align: center; font-variant: small-caps\">%1</p>")
+                                    .arg(author.toHtmlEscaped());
+                    html += QStringLiteral("<hr/>");
+                }
+                if (multiBook && localIdx == 0 && !bookName.isEmpty())
+                    html += QString("<h2>%1</h2>").arg(bookName.toHtmlEscaped());
+                if (!chTitle.isEmpty()) {
+                    const QString htag = multiBook ? QStringLiteral("h3") : QStringLiteral("h2");
+                    html += QString("<%1>%2</%1>").arg(htag, chTitle.toHtmlEscaped());
+                }
 
-            for (const QJsonValue &vv : verses) {
-                const QJsonArray v = vv.toArray();
-                if (v.size() < 3)
-                    continue;
-                const QString text = v[2].toString();
-                if (text.trimmed().isEmpty())
-                    continue;
-                const QJsonArray marks = v.size() > 3 ? v[3].toArray() : QJsonArray{};
-                const QJsonArray spans = v.size() > 4 ? v[4].toArray() : QJsonArray{};
+                for (const QJsonValue &vv : verses) {
+                    const QJsonArray v = vv.toArray();
+                    if (v.size() < 3)
+                        continue;
+                    const QString text = v[2].toString();
+                    const QJsonArray marks = v.size() > 3 ? v[3].toArray() : QJsonArray{};
+                    const QJsonArray spans = v.size() > 4 ? v[4].toArray() : QJsonArray{};
+
+                    // Image passage (kind 10): embed local image if present safely inside the book's folder.
+                    QString imgSrc;
+                    for (const QJsonValue &mv : marks) {
+                        const QJsonArray m = mv.toArray();
+                        if (m.size() >= 4 && m[1].toInt() == 10) {
+                            imgSrc = m[3].toString().trimmed();
+                            break;
+                        }
+                    }
+                    if (!imgSrc.isEmpty()) {
+                        if (const QByteArray bytes = findInlineImageBytes(path, imgSrc); !bytes.isEmpty()) {
+                            const QString key = QString("img_%1_%2").arg(imageCounter++).arg(QFileInfo(imgSrc).fileName());
+                            m_resources.insert(key, bytes);
+                            html += QString("<p style=\"text-align: center\"><img src=\"%1\" alt=\"%2\"/></p>")
+                                        .arg(Book::resourceUrl(id, key), text.trimmed().toHtmlEscaped());
+                        }
+                        if (!text.trimmed().isEmpty())
+                            html += QString("<p style=\"text-align: center; font-style: italic\">%1</p>")
+                                        .arg(renderLibrarySlice(text, spans, 0, int(text.size())));
+                        continue;
+                    }
+
+                    if (text.trimmed().isEmpty())
+                        continue;
 
                 bool isQuote = false;
                 bool isCentered = false;
@@ -538,8 +695,13 @@ bool Book::loadJson(Error *error) {
                 sections << html;
                 aspects << 0;
                 reading << true;
+                if (multiBook && !addedBookToc && !bookName.isEmpty()) {
+                    toc << TocEntry{bookName, sectionIdx, 0, {}};
+                    addedBookToc = true;
+                }
                 if (!chTitle.isEmpty())
-                    toc << TocEntry{chTitle, sectionIdx, 0, {}};
+                    toc << TocEntry{chTitle, sectionIdx, multiBook ? 1 : 0, {}};
+            }
             }
         }
         return !sections.isEmpty();

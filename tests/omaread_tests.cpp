@@ -6562,7 +6562,7 @@ private slots:
                     "level": 1,
                     "blocks": [
                         { "type": "epigraph", "text": "To the reader." },
-                        { "type": "paragraph", "paragraph": 1, "text": "That the spirit of inquiry[^1] endures.", "spans": [[19, 26, "i"]] }
+                        { "type": "paragraph", "paragraph": 1, "text": "That the spirit of inquiry[^1] endures [^99].", "spans": [[19, 26, "i"]] }
                     ]
                 }
             ],
@@ -6580,6 +6580,7 @@ private slots:
         QCOMPARE(book->sectionCount(), 1);
         QVERIFY(book->sections[0].contains("<i>inquiry</i>"));
         QVERIFY(book->sections[0].contains("omaread:0#fn1"));
+        QVERIFY(book->sections[0].contains("[^99]"));
         QVERIFY(book->notes.contains("0#fn1"));
         QVERIFY(book->notes.value("0#fn1").contains("See Appendix A."));
 
@@ -6589,18 +6590,17 @@ private slots:
         QCOMPARE(series, QString("Complete Works"));
         QCOMPARE(seriesIndex, 3.0);
 
-        // 2. omarchy-library JSON with cover art and inline spans.
-        QDir(files.path()).mkpath("classics/data/imitation");
-        QDir(files.path()).mkpath("classics/assets/covers");
-        QFile cov(files.filePath("classics/assets/covers/imitation.jpg"));
+        // 2. omarchy-library JSON with cover inside the book's folder and poetry marks.
+        QDir(files.path()).mkpath("classics/covers");
+        QFile cov(files.filePath("classics/covers/imitation.jpg"));
         QVERIFY(cov.open(QIODevice::WriteOnly));
         cov.write(png(40, 60));
         cov.close();
-        const QString libPath = files.filePath("classics/data/imitation/all.json");
+        const QString libPath = files.filePath("classics/imitation.json");
         writeText(libPath, R"({
             "id": "imitation",
             "author": "Thomas a Kempis",
-            "cover": "assets/covers/imitation.jpg",
+            "cover": "covers/imitation.jpg",
             "books": [["imitation", "The Imitation of Christ", "Imitation", 3, 1, "Standard Ebooks"]],
             "chapterTitles": { "imitation": ["Book I · I", "Verse", "Blank Verse"] },
             "chapters": [
@@ -6623,12 +6623,13 @@ private slots:
         QVERIFY(lib->sections[2].contains("margin-left: 2qe; text-indent: -1qe; margin-top: 0.45qe; margin-bottom: 0qe\">Midway upon the journey of our life</div>"));
         QVERIFY(lib->sections[2].contains("margin-left: 2qe; text-indent: -1qe; margin-top: 0qe; margin-bottom: 0.9qe\">I found myself within a forest dark,</div>"));
 
-        // 3. Non-book JSON is cleanly rejected and skipped by folder scan.
+        // 3. Non-book JSON is skipped by folder scan and opens directly as plain text.
         const QString junkPath = files.filePath("package.json");
         writeText(junkPath, R"({"name": "not-a-book", "version": "1.0.0"})");
         QVERIFY(!Book::isJsonBook(junkPath));
-        QVERIFY(Book::load(junkPath, 3, &error) == nullptr);
-        QCOMPARE(error, Book::Error::Unsupported);
+        const auto asText = Book::load(junkPath, 3, &error);
+        QVERIFY(asText != nullptr);
+        QCOMPARE(asText->kind, Book::Kind::Text);
 
         // 4. Watched Books directory discovers both JSON books and skips non-book JSON.
         Backend backend(state.path(), &picker);
