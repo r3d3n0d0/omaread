@@ -452,6 +452,8 @@ public slots:
     void retranslate() { emit errorChanged(); }
 
 signals:
+    void helpKeyPressed();
+    void stepBookKeyPressed(int delta);
     void libraryChanged();
     void loadingChanged();
     void errorChanged();
@@ -484,6 +486,9 @@ signals:
     void hitChanged();
     void readingWidthChanged();
     void settingsChanged();
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
     enum class Problem { None, Missing, Unreadable, Unsupported, Empty, Protected, Picker, Unsaved, LibraryUnreadable };

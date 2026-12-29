@@ -1590,9 +1590,18 @@ ApplicationWindow {
         function onTargetChanged() { Qt.callLater(win.showTarget) }
         function onHitChanged() { Qt.callLater(win.showHit) }
         function onPasswordChanged() { if (backend.passwordFor !== "") passwordDialog.open() }
+        function onHelpKeyPressed() {
+            if (help.opened)
+                help.close()
+            else if (!win.busy)
+                help.open()
+        }
+        function onStepBookKeyPressed(delta) {
+            if (win.reading)
+                win.stepBook(delta)
+        }
     }
 
-    Shortcut { sequences: ["?", "Shift+?", "Shift+/"]; enabled: !win.busy; onActivated: help.open() }
     Shortcut { sequence: "Q"; enabled: !win.busy; onActivated: Qt.quit() }
     Shortcut { sequence: "O"; enabled: !win.busy; onActivated: backend.pickFile() }
     Shortcut { sequence: "F"; enabled: !win.busy; onActivated: win.visibility === Window.FullScreen ? win.showNormal() : win.showFullScreen() }
@@ -1688,13 +1697,15 @@ ApplicationWindow {
             }
         }
     }
-    Shortcut { sequences: ["/", StandardKey.Find]; enabled: backend.open && settled && !help.opened && !contents.visible && !notebook.visible && !skim.visible && !settings.visible; onActivated: win.startFinding() }
+    Shortcut {
+        sequences: ["/", StandardKey.Find]
+        enabled: backend.open && settled && !help.opened && !contents.visible && !notebook.visible && !skim.visible && !settings.visible
+        onActivated: win.startFinding()
+    }
     Shortcut { sequences: ["N", StandardKey.FindNext]; enabled: win.reading && backend.hitCount > 0; onActivated: backend.nextHit() }
     Shortcut { sequences: ["Shift+N", StandardKey.FindPrevious]; enabled: win.reading && backend.hitCount > 0; onActivated: backend.previousHit() }
     Shortcut { sequences: ["+", "="]; enabled: win.reading; onActivated: win.resize(1) }
     Shortcut { sequence: "Y"; enabled: win.reading; onActivated: win.copyWithCitation() }
-    Shortcut { sequences: ["{", "Shift+{", "Shift+["]; enabled: win.reading; onActivated: win.stepBook(-1) }
-    Shortcut { sequences: ["}", "Shift+}", "Shift+]"]; enabled: win.reading; onActivated: win.stepBook(1) }
     Shortcut { sequence: "-"; enabled: win.reading; onActivated: win.resize(-1) }
     Shortcut { sequence: "0"; enabled: win.reading; onActivated: win.resize(0) }
     Shortcut { sequence: "W"; enabled: win.reading && backend.paged; onActivated: { win.fitWidth = !win.fitWidth; win.zoom = 1; Qt.callLater(win.restore) } }

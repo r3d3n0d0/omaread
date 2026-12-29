@@ -7,11 +7,13 @@
 #include <QDateTime>
 #include <QDir>
 #include <QDirIterator>
+#include <QEvent>
 #include <QFile>
 #include <QFileInfo>
 #include <QFontDatabase>
 #include <QGuiApplication>
 #include <QImageReader>
+#include <QKeyEvent>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -105,6 +107,8 @@ Backend::Backend(const QString &stateDirectory, FilePicker *picker, QObject *par
     m_pageTimer.setSingleShot(true);
     m_pageTimer.setInterval(250);
     connect(&m_pageTimer, &QTimer::timeout, this, &Backend::countPages);
+    if (auto *app = QCoreApplication::instance())
+        app->installEventFilter(this);
     connect(m_picker, &FilePicker::openSelected, this, &Backend::openUrl);
     connect(m_picker, &FilePicker::failed, this, [this](const QString &message) { setProblem(Problem::Picker, message); });
     m_canSave = readState();
@@ -1746,6 +1750,43 @@ QString Backend::folderCover(const QString &folderPath) const {
             return QUrl::fromLocalFile(candidate).toString();
     }
     return {};
+}
+
+bool Backend::eventFilter(QObject *watched, QEvent *event) {
+    if (event->type() != QEvent::ShortcutOverride && event->type() != QEvent::KeyPress)
+        return QObject::eventFilter(watched, event);
+    // Filter once per keypress on the top-level window before QShortcutMap sees it.
+    if (!watched || !watched->isWindowType())
+        return false;
+    auto *ke = static_cast<QKeyEvent *>(event);
+    const bool shift = ke->modifiers().testFlag(Qt::ShiftModifier);
+    const bool noCtrlAlt = !(ke->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier));
+    if (!noCtrlAlt)
+        return false;
+
+    const bool isHelp = ke->key() == Qt::Key_Question || (ke->key() == Qt::Key_Slash && shift) || ke->text() == u"?";
+    const bool isPrevBook = ke->key() == Qt::Key_BraceLeft || (ke->key() == Qt::Key_BracketLeft && shift) || ke->text() == u"{";
+    const bool isNextBook = ke->key() == Qt::Key_BraceRight || (ke->key() == Qt::Key_BracketRight && shift) || ke->text() == u"}";
+    if (!isHelp && !isPrevBook && !isNextBook)
+        return false;
+
+    // Never intercept while typing in an editable text field (read-only prose TextEdit is fine).
+    if (QObject *focus = QGuiApplication::focusObject()) {
+        if (focus->metaObject()->indexOfProperty("cursorPosition") >= 0
+            && !focus->property("readOnly").toBool())
+            return false;
+    }
+
+    event->accept();
+    if (event->type() == QEvent::KeyPress) {
+        if (isHelp)
+            emit helpKeyPressed();
+        else if (isPrevBook)
+            emit stepBookKeyPressed(-1);
+        else if (isNextBook)
+            emit stepBookKeyPressed(1);
+    }
+    return true;
 }
 
 // The open book's entry in the library, which keeps its bookmarks.
