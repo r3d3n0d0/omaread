@@ -6535,6 +6535,95 @@ private slots:
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
     }
+
+    void jsonBooksLoadStructuredAndLibraryFormats() {
+        QTemporaryDir state, files;
+        FakePicker picker;
+
+        // 1. Structured-section JSON with numbered paragraphs, spans, series and footnotes.
+        const QString bookPath = files.filePath("essays.json");
+        writeText(bookPath, R"({
+            "title": "Collected Essays",
+            "subtitle": "Selected Writings",
+            "author": "Jane Author",
+            "date": "1891-05-15",
+            "series": "Complete Works",
+            "series_index": 3,
+            "sections": [
+                {
+                    "title": "Introduction",
+                    "level": 1,
+                    "blocks": [
+                        { "type": "epigraph", "text": "To the reader." },
+                        { "type": "paragraph", "paragraph": 1, "text": "That the spirit of inquiry[^1] endures.", "spans": [[19, 26, "i"]] }
+                    ]
+                }
+            ],
+            "footnotes": { "1": "See Appendix A." }
+        })");
+
+        Book::Error error = Book::Error::None;
+        const auto book = Book::load(bookPath, 1, &error);
+        QVERIFY2(book != nullptr, qPrintable(QString::number(int(error))));
+        QCOMPARE(book->kind, Book::Kind::Json);
+        QCOMPARE(book->title, QString("Collected Essays"));
+        QCOMPARE(book->author, QString("Jane Author"));
+        QCOMPARE(book->series, QString("Complete Works"));
+        QCOMPARE(book->seriesIndex, 3.0);
+        QCOMPARE(book->sectionCount(), 1);
+        QVERIFY(book->sections[0].contains("<i>inquiry</i>"));
+        QVERIFY(book->sections[0].contains("omaread:0#fn1"));
+        QVERIFY(book->notes.contains("0#fn1"));
+        QVERIFY(book->notes.value("0#fn1").contains("See Appendix A."));
+
+        QString series;
+        double seriesIndex = 0;
+        QVERIFY(Book::readSeries(bookPath, &series, &seriesIndex));
+        QCOMPARE(series, QString("Complete Works"));
+        QCOMPARE(seriesIndex, 3.0);
+
+        // 2. omarchy-library JSON with cover art and inline spans.
+        QDir(files.path()).mkpath("classics/data/imitation");
+        QDir(files.path()).mkpath("classics/assets/covers");
+        QFile cov(files.filePath("classics/assets/covers/imitation.jpg"));
+        QVERIFY(cov.open(QIODevice::WriteOnly));
+        cov.write(png(40, 60));
+        cov.close();
+        const QString libPath = files.filePath("classics/data/imitation/all.json");
+        writeText(libPath, R"({
+            "id": "imitation",
+            "author": "Thomas a Kempis",
+            "cover": "assets/covers/imitation.jpg",
+            "books": [["imitation", "The Imitation of Christ", "Imitation", 1, 1, "Standard Ebooks"]],
+            "chapterTitles": { "imitation": ["Book I · I"] },
+            "chapters": [
+                [[1, 1, "He that followeth me shall not walk in darkness.", [], [[0, 20, 1]]]]
+            ]
+        })");
+        const auto lib = Book::load(libPath, 2, &error);
+        QVERIFY(lib != nullptr);
+        QCOMPARE(lib->title, QString("The Imitation of Christ"));
+        QCOMPARE(lib->author, QString("Thomas a Kempis"));
+        QCOMPARE(lib->toc.size(), 1);
+        QVERIFY(!lib->cover(120).isNull());
+
+        // 3. Non-book JSON is cleanly rejected and skipped by folder scan.
+        const QString junkPath = files.filePath("package.json");
+        writeText(junkPath, R"({"name": "not-a-book", "version": "1.0.0"})");
+        QVERIFY(!Book::isJsonBook(junkPath));
+        QVERIFY(Book::load(junkPath, 3, &error) == nullptr);
+        QCOMPARE(error, Book::Error::Unsupported);
+
+        // 4. Watched Books directory discovers both JSON books and skips non-book JSON.
+        Backend backend(state.path(), &picker);
+        backend.setFolders({files.path()});
+        QCOMPARE(backend.library().size(), 2);
+
+        // 5. Footnote popup lookup works through Backend::note().
+        backend.openFile(bookPath);
+        QTRY_VERIFY(backend.isOpen());
+        QVERIFY(backend.note("omaread:0#fn1").contains("See Appendix A."));
+    }
 };
 
 QTEST_MAIN(OmareadTests)

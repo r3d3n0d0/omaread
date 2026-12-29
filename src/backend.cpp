@@ -46,7 +46,7 @@ constexpr int maxOpened = 500;
 // Covers are kept this tall: enough for the library's grid on any screen.
 constexpr int coverHeight = 480;
 // The files a watched folder's books are.
-const QStringList bookSuffixes = {"epub", "pdf", "cbz", "cbr", "cb7", "cbt", "md", "markdown", "txt"};
+const QStringList bookSuffixes = {"epub", "pdf", "cbz", "cbr", "cb7", "cbt", "md", "markdown", "txt", "json"};
 
 QString defaultStateDirectory() {
     QString state = qEnvironmentVariable("XDG_STATE_HOME");
@@ -526,7 +526,8 @@ int Backend::textFormat() const {
     if (!m_book)
         return Qt::PlainText;
     switch (m_book->kind) {
-    case Book::Kind::Epub: return Qt::RichText;
+    case Book::Kind::Epub:
+    case Book::Kind::Json: return Qt::RichText;
     case Book::Kind::Markdown: return Qt::MarkdownText;
     default: return Qt::PlainText;
     }
@@ -929,7 +930,7 @@ void Backend::updateText() {
     QString text;
     if (m_book && !m_book->paged() && m_section < m_book->sections.size()) {
         text = m_book->sections[m_section];
-        if (m_book->kind == Book::Kind::Epub)
+        if (m_book->isRichText())
             text = Styling::sized(Book::withInk(Book::fitImages(text, m_readingWidth), m_ink), m_readingSize);
     }
     if (text != m_text) {
@@ -1533,8 +1534,8 @@ void Backend::fillSeries() {
         return;
     QList<std::pair<QString, QString>> wanted;
     for (const Entry &entry : std::as_const(m_library))
-        if (entry.path.endsWith(".epub", Qt::CaseInsensitive) && QFileInfo::exists(entry.path)
-            && entry.seriesOf != fileStamp(entry.path))
+        if ((entry.path.endsWith(".epub", Qt::CaseInsensitive) || entry.path.endsWith(".json", Qt::CaseInsensitive))
+            && QFileInfo::exists(entry.path) && entry.seriesOf != fileStamp(entry.path))
             wanted.append({entry.path, fileStamp(entry.path)});
     if (wanted.isEmpty())
         return;
@@ -1601,6 +1602,8 @@ void Backend::scanFolders() {
             }
             if (info.fileName().startsWith('.') || !bookSuffixes.contains(info.suffix().toLower()))
                 continue;
+            if (info.suffix().compare("json", Qt::CaseInsensitive) == 0 && !Book::isJsonBook(info.absoluteFilePath()))
+                continue;
             found.insert(info.absoluteFilePath());
         }
     }
@@ -1616,7 +1619,7 @@ void Backend::scanFolders() {
             continue;
         const QFileInfo info(path);
         const QString suffix = info.suffix().toLower();
-        const QString kind = suffix == "pdf" ? "pdf" : suffix == "epub" ? "epub"
+        const QString kind = suffix == "pdf" ? "pdf" : suffix == "epub" ? "epub" : suffix == "json" ? "json"
                            : suffix.startsWith("cb") ? "comic" : suffix == "txt" ? "text" : "markdown";
         m_library << Entry{path, Book::titleFromFileName(path), {}, kind, 0, 0, 0, 0, -1, {}, {}, false, 0, -1,
                            info.birthTime().isValid() ? info.birthTime().toMSecsSinceEpoch()
@@ -2431,7 +2434,7 @@ QVariantList Backend::linksIn(QQuickTextDocument *document) const {
 
 void Backend::loadImages(QQuickTextDocument *document) {
     QTextDocument *text = document ? document->textDocument() : nullptr;
-    if (!text || !m_book || m_book->kind != Book::Kind::Epub)
+    if (!text || !m_book || !m_book->isRichText())
         return;
     static const QString scheme = "image://omaread/";
     bool added = false;

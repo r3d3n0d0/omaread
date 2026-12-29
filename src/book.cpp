@@ -371,6 +371,8 @@ std::shared_ptr<Book> Book::load(const QString &path, int id, Error *error, cons
         book->kind = Kind::Comic;
     else if (suffix == "md" || suffix == "markdown")
         book->kind = Kind::Markdown;
+    else if (suffix == "json")
+        book->kind = Kind::Json;
     else if (!head.contains('\0'))
         book->kind = Kind::Text;
     else {
@@ -385,6 +387,7 @@ std::shared_ptr<Book> Book::load(const QString &path, int id, Error *error, cons
     case Kind::Comic: loaded = book->loadComic(error); break;
     case Kind::Markdown: loaded = book->loadMarkdown(error); break;
     case Kind::Text: loaded = book->loadText(error); break;
+    case Kind::Json: loaded = book->loadJson(error); break;
     }
     if (!loaded)
         return nullptr;
@@ -402,7 +405,7 @@ std::shared_ptr<Book> Book::load(const QString &path, int id, Error *error, cons
     } else {
         // Words are runs of letters and digits, outside the markup's tags,
         // counted a chapter to a core.
-        const bool markup = book->kind == Kind::Epub;
+        const bool markup = book->isRichText();
         book->words = QtConcurrent::blockingMapped(book->sections, [markup](const QString &section) {
             int count = 0;
             bool inTag = false, inWord = false;
@@ -736,7 +739,8 @@ QImage Book::cover(int height) const {
         return {};
     QImage image;
     switch (kind) {
-    case Kind::Epub: image = resource(m_coverPath); break;
+    case Kind::Epub:
+    case Kind::Json: image = resource(m_coverPath); break;
     case Kind::Pdf:
     case Kind::Comic: image = renderPage(0, QSize(height * 2, height)); break;
     default: break;
@@ -893,6 +897,8 @@ void Book::readSeries(const QByteArray &opf, QString *series, double *index) {
 }
 
 bool Book::readSeries(const QString &path, QString *series, double *index) {
+    if (path.endsWith(".json", Qt::CaseInsensitive))
+        return readJsonSeries(path, series, index);
     QList<Entry> entries;
     Error error = Error::None;
     if (!readArchive(path, &entries, &error, [](const QString &name) {
@@ -1398,6 +1404,7 @@ QString Book::kindName() const {
     case Kind::Comic: return "comic";
     case Kind::Markdown: return "markdown";
     case Kind::Text: return "text";
+    case Kind::Json: return "json";
     }
     return "text";
 }
@@ -1414,7 +1421,7 @@ int Book::sectionForLink(const QString &link, QString *fragment) const {
 }
 
 int Book::fragmentOffset(int section, const QString &fragment) const {
-    if (fragment.isEmpty() || paged() || section < 0 || section >= sections.size() || kind != Kind::Epub)
+    if (fragment.isEmpty() || paged() || section < 0 || section >= sections.size() || !isRichText())
         return -1;
     const QString &html = sections[section];
     const QRegularExpression target("<(\\w+)[^>]*\\b(id|name)\\s*=\\s*([\"'])" + QRegularExpression::escape(fragment) + "\\3",
@@ -1474,7 +1481,8 @@ QString Book::plainText(int section) const {
         return page ? page->text(QRectF()) : QString();
     }
     case Kind::Comic: return {};
-    case Kind::Epub: {
+    case Kind::Epub:
+    case Kind::Json: {
         QTextDocument document;
         document.setHtml(sections[section]);
         return document.toPlainText();
