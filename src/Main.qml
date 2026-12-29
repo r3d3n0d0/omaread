@@ -2032,6 +2032,7 @@ ApplicationWindow {
                             selection: theme.colors.selection
                             selectionInk: win.selectionInk
                             readingFont: prose.font.family
+                            coverLookup: path => backend.folderCover(path)
                             onOpenBook: path => backend.openFile(path)
                             onContextMenuRequested: (book, item, x, y) => {
                                 shelfMenu.book = book

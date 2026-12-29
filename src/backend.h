@@ -398,6 +398,7 @@ public:
     // The footnote or endnote a link inside the book points at, as HTML to
     // show in place, or an empty string when it points at something else.
     Q_INVOKABLE QString note(const QString &link) const;
+    Q_INVOKABLE QString folderCover(const QString &folderPath) const;
     Q_INVOKABLE void dismissError();
     Q_INVOKABLE void unlock(const QString &password);
     Q_INVOKABLE void cancelPassword();

@@ -19,6 +19,7 @@ Item {
     required property color selection
     required property color selectionInk
     property string readingFont: ""
+    property var coverLookup: null
 
     signal openBook(string path)
     signal contextMenuRequested(var book, Item item, real x, real y)
@@ -56,21 +57,38 @@ Item {
         return m && m[1] !== "0000" ? m[1] : ""
     }
 
+    function topFolderInfo(book) {
+        const p = String(book.path || "")
+        const m = p.match(/^(.*\/Books)\/([^/]+)\/.+$/)
+        if (!m)
+            return null
+        return { root: m[1], name: m[2], folderPath: m[1] + "/" + m[2] }
+    }
+
     function popeInfo(book) {
         const p = String(book.path || "")
-        const m = p.match(/\/Encyclicals\/(\d+)\s*-\s*([^/]+)\//)
+        const m = p.match(/^(.*\/Books\/Encyclicals)\/(\d+)\s*-\s*([^/]+)\//)
         if (m) {
             return {
-                order: parseInt(m[1], 10),
-                key: "pope:" + parseInt(m[1], 10),
-                label: book.author || ("Pope " + m[2])
+                order: parseInt(m[2], 10),
+                key: "pope:" + parseInt(m[2], 10),
+                label: book.author || ("Pope " + m[3]),
+                folderPath: m[1] + "/" + m[2] + " - " + m[3],
+                encRoot: m[1]
             }
         }
-        if (p.indexOf("/Encyclicals/") >= 0) {
+        const m2 = p.match(/^(.*\/Books\/Encyclicals)\//)
+        if (m2) {
             const name = book.author || qsTr("Papal Encyclicals")
-            return { order: 0, key: "pope:" + name, label: name }
+            return { order: 0, key: "pope:" + name, label: name, folderPath: "", encRoot: m2[1] }
         }
         return null
+    }
+
+    function resolveFolderCover(folderPath) {
+        if (!folderPath || !root.coverLookup)
+            return ""
+        return root.coverLookup(folderPath) || ""
     }
 
     function matches(book, tokens) {
@@ -122,26 +140,32 @@ Item {
             }
         }
 
-        // Partition remaining books into Encyclicals (by Pope), Classics, and Other.
+        // Partition remaining books into Encyclicals (by Pope), top-level ~/Books/<Folder> collections, and loose root files.
         const popeMap = {}
-        const classics = []
-        const others = []
-        let matchedTotal = 0
+        let encRootPath = ""
+        const folderMap = {}
+        const loose = []
 
         for (let i = 0; i < all.length; ++i) {
             const b = all[i]
             if (!matches(b, tokens))
                 continue
-            matchedTotal++
             const pi = popeInfo(b)
             if (pi) {
+                if (!encRootPath && pi.encRoot)
+                    encRootPath = pi.encRoot
                 if (!popeMap[pi.key])
-                    popeMap[pi.key] = { key: pi.key, order: pi.order, label: pi.label, books: [] }
+                    popeMap[pi.key] = { key: pi.key, order: pi.order, label: pi.label, folderPath: pi.folderPath, books: [] }
                 popeMap[pi.key].books.push(b)
-            } else if (String(b.path || "").indexOf("/Classics/") >= 0) {
-                classics.push(b)
             } else {
-                others.push(b)
+                const tf = topFolderInfo(b)
+                if (tf) {
+                    if (!folderMap[tf.name])
+                        folderMap[tf.name] = { name: tf.name, folderPath: tf.folderPath, books: [] }
+                    folderMap[tf.name].books.push(b)
+                } else {
+                    loose.push(b)
+                }
             }
         }
 
@@ -161,12 +185,12 @@ Item {
                 title: qsTr("Papal Encyclicals"),
                 count: totalEnc,
                 span: "1740–2026",
+                folderPath: encRootPath,
                 expanded: encOpen
             })
             if (encOpen) {
                 for (let i = 0; i < popes.length; ++i) {
                     const pg = popes[i]
-                    // Inside each Pope: newest first (descending year, then title)
                     pg.books.sort((a, b) => {
                         const ya = yearOf(a) || "0000"
                         const yb = yearOf(b) || "0000"
@@ -186,6 +210,7 @@ Item {
                         title: pg.label,
                         count: pg.books.length,
                         span: span,
+                        folderPath: pg.folderPath,
                         expanded: open
                     })
                     if (open) {
@@ -196,45 +221,55 @@ Item {
             }
         }
 
-        // 3. Classics
-        if (classics.length > 0) {
-            classics.sort((a, b) => (a.title || "").localeCompare(b.title || ""))
-            const open = isExpanded("group:classics")
-            out.push({ type: "section", title: qsTr("Classics"), count: classics.length })
+        // 3. Every other top-level folder under ~/Books/ (Classics first, then any custom folders alphabetically)
+        const folders = Object.values(folderMap).sort((a, b) => {
+            if (a.name === "Classics" && b.name !== "Classics") return -1
+            if (b.name === "Classics" && a.name !== "Classics") return 1
+            return a.name.localeCompare(b.name)
+        })
+        for (let f = 0; f < folders.length; ++f) {
+            const fg = folders[f]
+            fg.books.sort((a, b) => (a.title || "").localeCompare(b.title || ""))
+            const gKey = "folder:" + fg.name
+            const open = isExpanded(gKey)
+            const displayTitle = fg.name === "Classics" ? qsTr("Public-domain classics") : fg.name
+            out.push({ type: "section", title: fg.name === "Classics" ? qsTr("Classics") : fg.name, count: fg.books.length })
             out.push({
                 type: "group",
-                key: "group:classics",
+                key: gKey,
                 parentKey: "",
                 depth: 0,
-                title: qsTr("Public-domain classics"),
-                count: classics.length,
+                title: displayTitle,
+                count: fg.books.length,
                 span: "",
+                folderPath: fg.folderPath,
                 expanded: open
             })
             if (open) {
-                for (let i = 0; i < classics.length; ++i)
-                    out.push({ type: "book", book: classics[i], groupKey: "group:classics", depth: 1, isEncyclical: false, year: "" })
+                for (let i = 0; i < fg.books.length; ++i)
+                    out.push({ type: "book", book: fg.books[i], groupKey: gKey, depth: 1, isEncyclical: false, year: "" })
             }
         }
 
-        // 4. Other books (EPUBs, PDFs, Markdown outside Encyclicals/Classics)
-        if (others.length > 0) {
-            others.sort((a, b) => (a.title || "").localeCompare(b.title || ""))
+        // 4. Loose files in ~/Books/ root (outside any collection folder)
+        if (loose.length > 0) {
+            loose.sort((a, b) => (a.title || "").localeCompare(b.title || ""))
             const open = searching || expanded["group:other"] !== false
-            out.push({ type: "section", title: qsTr("Other books"), count: others.length })
+            out.push({ type: "section", title: qsTr("Other books"), count: loose.length })
             out.push({
                 type: "group",
                 key: "group:other",
                 parentKey: "",
                 depth: 0,
                 title: qsTr("Library files"),
-                count: others.length,
+                count: loose.length,
                 span: "",
+                folderPath: "",
                 expanded: open
             })
             if (open) {
-                for (let i = 0; i < others.length; ++i)
-                    out.push({ type: "book", book: others[i], groupKey: "group:other", depth: 1, isEncyclical: false, year: "" })
+                for (let i = 0; i < loose.length; ++i)
+                    out.push({ type: "book", book: loose[i], groupKey: "group:other", depth: 1, isEncyclical: false, year: "" })
             }
         }
 
@@ -851,6 +886,28 @@ Item {
                     spacing: 14
                     visible: root.currentRow !== null && root.currentRow.type === "group"
 
+                    readonly property string groupCover: root.currentRow && root.currentRow.type === "group"
+                        ? root.resolveFolderCover(root.currentRow.folderPath) : ""
+
+                    Rectangle {
+                        visible: parent.groupCover !== ""
+                        Layout.alignment: Qt.AlignLeft
+                        Layout.preferredHeight: Math.min(280, Math.round(root.height * 0.42))
+                        Layout.preferredWidth: Math.round(Layout.preferredHeight * 0.67)
+                        color: "transparent"
+                        border.width: 1
+                        border.color: root.edge
+
+                        Image {
+                            anchors.fill: parent
+                            anchors.margins: 1
+                            source: parent.parent.groupCover
+                            fillMode: Image.PreserveAspectFit
+                            asynchronous: true
+                            smooth: true
+                        }
+                    }
+
                     Label {
                         text: qsTr("COLLECTION").toLocaleUpperCase()
                         color: root.muted
@@ -860,6 +917,7 @@ Item {
                     }
 
                     Rectangle {
+                        visible: parent.groupCover === ""
                         Layout.preferredWidth: 48
                         Layout.preferredHeight: 1
                         color: root.accent

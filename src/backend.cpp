@@ -1729,6 +1729,25 @@ QString Backend::note(const QString &link) const {
     return html.isEmpty() ? QString() : Styling::sized(Book::withInk(html, m_ink), m_readingSize);
 }
 
+QString Backend::folderCover(const QString &folderPath) const {
+    if (folderPath.isEmpty())
+        return {};
+    const QDir dir(folderPath);
+    if (!dir.exists())
+        return {};
+    static const QStringList names = {
+        QStringLiteral("cover.jpg"), QStringLiteral("cover.jpeg"), QStringLiteral("cover.png"),
+        QStringLiteral("cover.webp"), QStringLiteral("folder.jpg"), QStringLiteral("folder.jpeg"),
+        QStringLiteral("folder.png"), QStringLiteral("folder.webp")
+    };
+    for (const QString &name : names) {
+        const QString candidate = dir.filePath(name);
+        if (QFileInfo::exists(candidate))
+            return QUrl::fromLocalFile(candidate).toString();
+    }
+    return {};
+}
+
 // The open book's entry in the library, which keeps its bookmarks.
 Backend::Entry *Backend::openEntry() {
     return m_book && !m_library.isEmpty() && m_library.first().path == m_book->path ? &m_library.first() : nullptr;
