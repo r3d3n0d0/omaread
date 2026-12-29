@@ -7,6 +7,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
+#include <QSet>
 
 #include <algorithm>
 
@@ -394,35 +395,114 @@ bool Book::loadJson(Error *error) {
                 const QJsonArray spans = v.size() > 4 ? v[4].toArray() : QJsonArray{};
 
                 bool isQuote = false;
-                bool isPoetry = false;
                 bool isCentered = false;
+                bool hadHeading = false;
+                struct LineMark {
+                    int offset;
+                    bool poetry;
+                    int indent;
+                };
+                QList<LineMark> lineMarks;
+                QSet<int> stanzaBreaks;
+                const int textLen = int(text.size());
+
                 for (const QJsonValue &mv : marks) {
                     const QJsonArray m = mv.toArray();
                     if (m.size() < 2)
                         continue;
+                    const int off = std::clamp(m[0].toInt(), 0, textLen);
                     const int kind = m[1].toInt();
                     if (kind >= 7 && kind <= 9 && m.size() >= 4) {
                         const QString payload = m[3].toString().trimmed();
-                        if (!payload.isEmpty())
+                        if (!payload.isEmpty()) {
                             html += QString("<h3>%1</h3>").arg(payload.toHtmlEscaped());
+                            hadHeading = true;
+                        }
                     } else if (kind == 11) {
                         isQuote = true;
                     } else if (kind == 2 || kind == 5) {
-                        isPoetry = true;
+                        const int indent = m.size() >= 3 ? std::max(0, m[2].toInt()) : 0;
+                        lineMarks.append({off, true, indent});
+                    } else if (kind == 0) {
+                        lineMarks.append({off, false, 0});
+                    } else if (kind == 6) {
+                        stanzaBreaks.insert(off);
                     } else if (kind == 4) {
                         isCentered = true;
                     }
                 }
 
-                const QString rendered = renderLibrarySlice(text, spans, 0, int(text.size()));
-                if (isQuote)
-                    html += QString("<blockquote><p>%1</p></blockquote>").arg(rendered);
-                else if (isPoetry)
-                    html += QString("<p style=\"margin-left: 1.5em\">%1</p>").arg(rendered);
-                else if (isCentered)
-                    html += QString("<p style=\"text-align: center\">%1</p>").arg(rendered);
-                else
-                    html += QString("<p>%1</p>").arg(rendered);
+                const bool hasPoetry = std::any_of(lineMarks.begin(), lineMarks.end(),
+                                                   [](const LineMark &lm) { return lm.poetry; });
+
+                if (hasPoetry) {
+                    std::stable_sort(lineMarks.begin(), lineMarks.end(),
+                                     [](const LineMark &a, const LineMark &b) { return a.offset < b.offset; });
+                    // Collapse duplicate offsets (keeping the last mark at each offset) and drop past-end marks.
+                    QList<LineMark> segs;
+                    for (const LineMark &lm : lineMarks) {
+                        if (lm.offset >= textLen)
+                            continue;
+                        if (!segs.isEmpty() && segs.last().offset == lm.offset)
+                            segs.last() = lm;
+                        else
+                            segs.append(lm);
+                    }
+                    if (!segs.isEmpty() && segs.first().offset > 0)
+                        segs.prepend({0, false, 0});
+
+                    struct RenderedLine {
+                        bool poetry;
+                        int indent;
+                        bool stanzaBreak;
+                        QString html;
+                    };
+                    QList<RenderedLine> lines;
+                    for (int i = 0; i < segs.size(); ++i) {
+                        int a = segs[i].offset;
+                        int b = (i + 1 < segs.size()) ? segs[i + 1].offset : textLen;
+                        while (a < b && text[a].isSpace())
+                            ++a;
+                        while (b > a && text[b - 1].isSpace())
+                            --b;
+                        if (b <= a)
+                            continue;
+                        lines.append({segs[i].poetry, segs[i].indent, stanzaBreaks.contains(segs[i].offset),
+                                      renderLibrarySlice(text, spans, a, b)});
+                    }
+
+                    for (int i = 0; i < lines.size(); ++i) {
+                        const RenderedLine &ln = lines[i];
+                        if (!ln.poetry) {
+                            html += QString("<p>%1</p>").arg(ln.html);
+                            continue;
+                        }
+                        double startEm = 0.75;
+                        if (ln.indent == 1)
+                            startEm = 2.0;
+                        else if (ln.indent == 2)
+                            startEm = 3.75;
+                        else if (ln.indent >= 3)
+                            startEm = 0.75 + ln.indent * 1.5;
+                        const double marginLeft = startEm + 1.0; // paired with -1qe hanging indent
+                        const double topMargin = ln.stanzaBreak ? 0.75
+                                               : (i == 0 ? (hadHeading ? 0.25 : 0.4) : 0.0);
+                        const double bottomMargin = (i + 1 == lines.size()) ? 0.85 : 0.0;
+                        html += QString("<div style=\"margin-left: %1qe; text-indent: -1qe; margin-top: %2qe; margin-bottom: %3qe\">%4</div>")
+                                    .arg(QString::number(marginLeft, 'g', 4),
+                                         QString::number(topMargin, 'g', 4),
+                                         QString::number(bottomMargin, 'g', 4),
+                                         ln.html);
+                    }
+                } else {
+                    const QString rendered = renderLibrarySlice(text, spans, 0, textLen);
+                    if (isQuote)
+                        html += QString("<blockquote><p>%1</p></blockquote>").arg(rendered);
+                    else if (isCentered)
+                        html += QString("<p style=\"text-align: center\">%1</p>").arg(rendered);
+                    else
+                        html += QString("<p>%1</p>").arg(rendered);
+                }
             }
 
             if (!html.trimmed().isEmpty()) {
