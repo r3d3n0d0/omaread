@@ -6536,93 +6536,121 @@ private slots:
         QCoreApplication::removeTranslator(&translator);
     }
 
-    void jsonBooksLoadStructuredAndLibraryFormats() {
-        QTemporaryDir state, files;
+    void jsonBooksLoadOmarchyLibrarySafely() {
+        QTemporaryDir state, files, outside;
         FakePicker picker;
 
-        // 1. Structured-section JSON with numbered paragraphs, spans, series and footnotes.
-        const QString bookPath = files.filePath("essays.json");
-        writeText(bookPath, R"({
-            "title": "Collected Essays",
-            "subtitle": "Selected Writings",
-            "author": "Jane Author",
-            "date": "1891-05-15",
-            "series": "Complete Works",
-            "series_index": 3,
-            "sections": [
-                {
-                    "title": "Introduction",
-                    "level": 1,
-                    "blocks": [
-                        { "type": "epigraph", "text": "To the reader." },
-                        { "type": "paragraph", "paragraph": 1, "text": "That the spirit of inquiry[^1] endures.", "spans": [[19, 26, "i"]] }
-                    ]
-                }
-            ],
-            "footnotes": { "1": "See Appendix A." }
+        // 1. Valid omarchy-library JSON with cover inside the book's own folder,
+        //    poetry line-break marks at exact offsets, and a kind-10 inline image.
+        QDir(files.path()).mkpath("book/covers");
+        QDir(files.path()).mkpath("book/images");
+        auto writePng = [](const QString &p) {
+            QFile f(p);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(png(40, 60));
+            f.close();
+        };
+        writePng(files.filePath("book/covers/poem.jpg"));
+        writePng(files.filePath("book/images/plate1.png"));
+        writePng(outside.filePath("secret.png"));
+
+        const QString poemPath = files.filePath("book/poem.json");
+        writeText(poemPath, R"({
+            "id": "poem",
+            "author": "John Milton",
+            "cover": "covers/poem.jpg",
+            "books": [["poem", "Paradise Sample", "Paradise", 2, 1, "Public domain"]],
+            "chapterTitles": { "poem": ["Book I", "Plates"] },
+            "chapters": [
+                [[1, 1, "Of Mans First Disobedience, and the Fruit Of that Forbidden Tree", [[0, 2, 1], [42, 2, 1]], [[8, 13, 1]]]],
+                [[1, 1, "Engraved plate 1", [[0, 10, 0, "images/plate1.png"]], []]]
+            ]
         })");
 
         Book::Error error = Book::Error::None;
-        const auto book = Book::load(bookPath, 1, &error);
-        QVERIFY2(book != nullptr, qPrintable(QString::number(int(error))));
-        QCOMPARE(book->kind, Book::Kind::Json);
-        QCOMPARE(book->title, QString("Collected Essays"));
-        QCOMPARE(book->author, QString("Jane Author"));
-        QCOMPARE(book->series, QString("Complete Works"));
-        QCOMPARE(book->seriesIndex, 3.0);
-        QCOMPARE(book->sectionCount(), 1);
-        QVERIFY(book->sections[0].contains("<i>inquiry</i>"));
-        QVERIFY(book->sections[0].contains("omaread:0#fn1"));
-        QVERIFY(book->notes.contains("0#fn1"));
-        QVERIFY(book->notes.value("0#fn1").contains("See Appendix A."));
+        const auto poem = Book::load(poemPath, 1, &error);
+        QVERIFY2(poem != nullptr, qPrintable(QString::number(int(error))));
+        QCOMPARE(poem->kind, Book::Kind::Json);
+        QCOMPARE(poem->title, QString("Paradise Sample"));
+        QCOMPARE(poem->author, QString("John Milton"));
+        QCOMPARE(poem->sectionCount(), 2);
+        QVERIFY(!poem->cover(120).isNull());
+        // Verse marks split the passage at offset 42 into separate lines rather than prose.
+        QVERIFY(poem->sections[0].contains("<i>First</i>"));
+        QVERIFY(poem->sections[0].contains("Fruit</p><p style=\"margin-left: 1.5em"));
+        // Kind-10 image mark embeds the local image resource and keeps the caption.
+        QVERIFY(poem->sections[1].contains(Book::resourceUrl(1, "img_0_plate1.png")));
+        QVERIFY(poem->sections[1].contains("Engraved plate 1"));
+        QVERIFY(!poem->resource("img_0_plate1.png").isNull());
 
-        QString series;
-        double seriesIndex = 0;
-        QVERIFY(Book::readSeries(bookPath, &series, &seriesIndex));
-        QCOMPARE(series, QString("Complete Works"));
-        QCOMPARE(seriesIndex, 3.0);
-
-        // 2. omarchy-library JSON with cover art and inline spans.
-        QDir(files.path()).mkpath("classics/data/imitation");
-        QDir(files.path()).mkpath("classics/assets/covers");
-        QFile cov(files.filePath("classics/assets/covers/imitation.jpg"));
-        QVERIFY(cov.open(QIODevice::WriteOnly));
-        cov.write(png(40, 60));
-        cov.close();
-        const QString libPath = files.filePath("classics/data/imitation/all.json");
-        writeText(libPath, R"({
-            "id": "imitation",
-            "author": "Thomas a Kempis",
-            "cover": "assets/covers/imitation.jpg",
-            "books": [["imitation", "The Imitation of Christ", "Imitation", 1, 1, "Standard Ebooks"]],
-            "chapterTitles": { "imitation": ["Book I · I"] },
+        // 2. Multi-book JSON loads every book in books[] with nested TOC entries.
+        const QString multiPath = files.filePath("multi.json");
+        writeText(multiPath, R"({
+            "id": "anthology",
+            "name": "Two Works",
+            "author": "Various",
+            "books": [
+                ["first", "First Book", "First", 1, 1, ""],
+                ["second", "Second Book", "Second", 2, 1, ""]
+            ],
+            "chapterTitles": { "first": ["Opening"] },
             "chapters": [
-                [[1, 1, "He that followeth me shall not walk in darkness.", [], [[0, 20, 1]]]]
+                [[1, 1, "One.", [], []]],
+                [[1, 1, "Two.", [], []]],
+                [[1, 1, "Three.", [], []]]
             ]
         })");
-        const auto lib = Book::load(libPath, 2, &error);
-        QVERIFY(lib != nullptr);
-        QCOMPARE(lib->title, QString("The Imitation of Christ"));
-        QCOMPARE(lib->author, QString("Thomas a Kempis"));
-        QCOMPARE(lib->toc.size(), 1);
-        QVERIFY(!lib->cover(120).isNull());
+        const auto multi = Book::load(multiPath, 2, &error);
+        QVERIFY(multi != nullptr);
+        QCOMPARE(multi->title, QString("Two Works"));
+        QCOMPARE(multi->sectionCount(), 3);
+        QCOMPARE(multi->toc.size(), 5);
+        QCOMPARE(multi->toc[0].title, QString("First Book"));
+        QCOMPARE(multi->toc[0].depth, 0);
+        QCOMPARE(multi->toc[1].title, QString("Opening"));
+        QCOMPARE(multi->toc[1].depth, 1);
+        QCOMPARE(multi->toc[2].title, QString("Second Book"));
+        QCOMPARE(multi->toc[3].title, QString("Chapter 1"));
+        QCOMPARE(multi->toc[4].title, QString("Chapter 2"));
 
-        // 3. Non-book JSON is cleanly rejected and skipped by folder scan.
-        const QString junkPath = files.filePath("package.json");
-        writeText(junkPath, R"({"name": "not-a-book", "version": "1.0.0"})");
-        QVERIFY(!Book::isJsonBook(junkPath));
-        QVERIFY(Book::load(junkPath, 3, &error) == nullptr);
-        QCOMPARE(error, Book::Error::Unsupported);
+        // 3. Cover path hardening: /dev/zero, absolute paths, ../ traversal, and
+        //    symlinks escaping the book's folder are all rejected cleanly.
+        QDir(files.path()).mkpath("hostile");
+        QVERIFY(QFile::link(outside.filePath("secret.png"), files.filePath("hostile/escaped.png")));
+        for (const QString &badCover : {QString("/dev/zero"), outside.filePath("secret.png"),
+                                        QString("../secret.png"), QString("escaped.png")}) {
+            const QString badPath = files.filePath("hostile/test.json");
+            writeText(badPath, QString(R"({
+                "id": "h",
+                "cover": "%1",
+                "books": [["h", "Hostile", "H", 1, 1, ""]],
+                "chapters": [[[1, 1, "Safe text.", [], []]]]
+            })").arg(badCover).toUtf8());
+            const auto loaded = Book::load(badPath, 3, &error);
+            QVERIFY(loaded != nullptr);
+            QVERIFY2(loaded->cover(120).isNull(), qPrintable("Unexpectedly loaded cover: " + badCover));
+        }
+        QFile::remove(files.filePath("hostile/test.json"));
+        QFile::remove(files.filePath("hostile/escaped.png"));
 
-        // 4. Watched Books directory discovers both JSON books and skips non-book JSON.
+        // 4. Loose/non-book JSON is skipped by folder scanning, yet still opens directly as plain text.
+        const QString fakeBook = files.filePath("dune.json");
+        writeText(fakeBook, R"({"books":[{"title":"Dune","chapters":48}]})");
+        const QString pkgJson = files.filePath("package.json");
+        writeText(pkgJson, R"({"name": "not-a-book", "version": "1.0.0"})");
+        QVERIFY(!Book::isJsonBook(fakeBook));
+        QVERIFY(!Book::isJsonBook(pkgJson));
+
+        const auto asText1 = Book::load(fakeBook, 4, &error);
+        QVERIFY(asText1 != nullptr);
+        QCOMPARE(asText1->kind, Book::Kind::Text);
+        const auto asText2 = Book::load(pkgJson, 5, &error);
+        QVERIFY(asText2 != nullptr);
+        QCOMPARE(asText2->kind, Book::Kind::Text);
+
         Backend backend(state.path(), &picker);
         backend.setFolders({files.path()});
         QCOMPARE(backend.library().size(), 2);
-
-        // 5. Footnote popup lookup works through Backend::note().
-        backend.openFile(bookPath);
-        QTRY_VERIFY(backend.isOpen());
-        QVERIFY(backend.note("omaread:0#fn1").contains("See Appendix A."));
     }
 };
 

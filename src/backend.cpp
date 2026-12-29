@@ -1534,8 +1534,8 @@ void Backend::fillSeries() {
         return;
     QList<std::pair<QString, QString>> wanted;
     for (const Entry &entry : std::as_const(m_library))
-        if ((entry.path.endsWith(".epub", Qt::CaseInsensitive) || entry.path.endsWith(".json", Qt::CaseInsensitive))
-            && QFileInfo::exists(entry.path) && entry.seriesOf != fileStamp(entry.path))
+        if (entry.path.endsWith(".epub", Qt::CaseInsensitive) && QFileInfo::exists(entry.path)
+            && entry.seriesOf != fileStamp(entry.path))
             wanted.append({entry.path, fileStamp(entry.path)});
     if (wanted.isEmpty())
         return;
@@ -1602,8 +1602,20 @@ void Backend::scanFolders() {
             }
             if (info.fileName().startsWith('.') || !bookSuffixes.contains(info.suffix().toLower()))
                 continue;
-            if (info.suffix().compare("json", Qt::CaseInsensitive) == 0 && !Book::isJsonBook(info.absoluteFilePath()))
-                continue;
+            if (info.suffix().compare("json", Qt::CaseInsensitive) == 0) {
+                const QString fullPath = info.absoluteFilePath();
+                const QString stamp = fileStamp(fullPath);
+                const auto cached = m_jsonBookCache.constFind(fullPath);
+                bool isBook = false;
+                if (cached != m_jsonBookCache.constEnd() && cached->first == stamp) {
+                    isBook = cached->second;
+                } else {
+                    isBook = Book::isJsonBook(fullPath);
+                    m_jsonBookCache.insert(fullPath, {stamp, isBook});
+                }
+                if (!isBook)
+                    continue;
+            }
             found.insert(info.absoluteFilePath());
         }
     }

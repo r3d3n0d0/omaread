@@ -160,7 +160,6 @@ public:
     // reading the rest of the book; false if it couldn't be read.
     static bool readSeries(const QString &path, QString *series, double *index);
     static void readSeries(const QByteArray &opf, QString *series, double *index);
-    static bool readJsonSeries(const QString &path, QString *series, double *index);
     static bool isJsonBook(const QString &path);
 
     // The words read once the given place is reached, and all there are.

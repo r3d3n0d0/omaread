@@ -371,7 +371,7 @@ std::shared_ptr<Book> Book::load(const QString &path, int id, Error *error, cons
         book->kind = Kind::Comic;
     else if (suffix == "md" || suffix == "markdown")
         book->kind = Kind::Markdown;
-    else if (suffix == "json")
+    else if (suffix == "json" && isJsonBook(info.absoluteFilePath()))
         book->kind = Kind::Json;
     else if (!head.contains('\0'))
         book->kind = Kind::Text;
@@ -387,7 +387,14 @@ std::shared_ptr<Book> Book::load(const QString &path, int id, Error *error, cons
     case Kind::Comic: loaded = book->loadComic(error); break;
     case Kind::Markdown: loaded = book->loadMarkdown(error); break;
     case Kind::Text: loaded = book->loadText(error); break;
-    case Kind::Json: loaded = book->loadJson(error); break;
+    case Kind::Json:
+        loaded = book->loadJson(error);
+        if (!loaded && *error == Error::Unsupported) {
+            *error = Error::None;
+            book->kind = Kind::Text;
+            loaded = book->loadText(error);
+        }
+        break;
     }
     if (!loaded)
         return nullptr;
@@ -897,8 +904,6 @@ void Book::readSeries(const QByteArray &opf, QString *series, double *index) {
 }
 
 bool Book::readSeries(const QString &path, QString *series, double *index) {
-    if (path.endsWith(".json", Qt::CaseInsensitive))
-        return readJsonSeries(path, series, index);
     QList<Entry> entries;
     Error error = Error::None;
     if (!readArchive(path, &entries, &error, [](const QString &name) {
