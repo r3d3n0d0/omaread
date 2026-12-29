@@ -25,9 +25,9 @@ Item {
 
     readonly property bool editing: searchField.activeFocus
     property string query: ""
-    // Keys of expanded collapsible groups. Newest two Popes start open so
-    // the catalog feels calm and immediately readable without scrolling 300 rows.
-    property var expanded: ({ "pope:20": true, "pope:19": true })
+    // Keys of expanded collapsible groups. Both top-level collections start
+    // folded so the library opens as a calm two-line index; searching auto-expands matches.
+    property var expanded: ({})
     property int currentIndex: 0
     readonly property int count: rows.length
     readonly property var currentRow: {
@@ -145,38 +145,53 @@ Item {
             }
         }
 
-        // 2. Papal Encyclicals, sub-grouped by Pope (newest first)
+        // 2. Papal Encyclicals (collapsible collection -> collapsible Pope sub-groups, newest first)
         const popes = Object.values(popeMap).sort((a, b) => b.order - a.order || a.label.localeCompare(b.label))
         if (popes.length > 0) {
             let totalEnc = 0
             for (let i = 0; i < popes.length; ++i)
                 totalEnc += popes[i].books.length
+            const encOpen = isExpanded("group:encyclicals")
             out.push({ type: "section", title: qsTr("Papal Encyclicals"), count: totalEnc })
-            for (let i = 0; i < popes.length; ++i) {
-                const pg = popes[i]
-                // Inside each Pope: newest first (descending year, then title)
-                pg.books.sort((a, b) => {
-                    const ya = yearOf(a) || "0000"
-                    const yb = yearOf(b) || "0000"
-                    if (ya !== yb)
-                        return yb.localeCompare(ya)
-                    return (a.title || "").localeCompare(b.title || "")
-                })
-                const years = pg.books.map(b => yearOf(b)).filter(y => y !== "")
-                const span = years.length > 1 ? (years[years.length - 1] + "–" + years[0])
-                           : years.length === 1 ? years[0] : ""
-                const open = isExpanded(pg.key)
-                out.push({
-                    type: "group",
-                    key: pg.key,
-                    title: pg.label,
-                    count: pg.books.length,
-                    span: span,
-                    expanded: open
-                })
-                if (open) {
-                    for (let j = 0; j < pg.books.length; ++j)
-                        out.push({ type: "book", book: pg.books[j], groupKey: pg.key, isEncyclical: true, year: yearOf(pg.books[j]) })
+            out.push({
+                type: "group",
+                key: "group:encyclicals",
+                parentKey: "",
+                depth: 0,
+                title: qsTr("Papal Encyclicals"),
+                count: totalEnc,
+                span: "1740–2026",
+                expanded: encOpen
+            })
+            if (encOpen) {
+                for (let i = 0; i < popes.length; ++i) {
+                    const pg = popes[i]
+                    // Inside each Pope: newest first (descending year, then title)
+                    pg.books.sort((a, b) => {
+                        const ya = yearOf(a) || "0000"
+                        const yb = yearOf(b) || "0000"
+                        if (ya !== yb)
+                            return yb.localeCompare(ya)
+                        return (a.title || "").localeCompare(b.title || "")
+                    })
+                    const years = pg.books.map(b => yearOf(b)).filter(y => y !== "")
+                    const span = years.length > 1 ? (years[years.length - 1] + "–" + years[0])
+                               : years.length === 1 ? years[0] : ""
+                    const open = isExpanded(pg.key)
+                    out.push({
+                        type: "group",
+                        key: pg.key,
+                        parentKey: "group:encyclicals",
+                        depth: 1,
+                        title: pg.label,
+                        count: pg.books.length,
+                        span: span,
+                        expanded: open
+                    })
+                    if (open) {
+                        for (let j = 0; j < pg.books.length; ++j)
+                            out.push({ type: "book", book: pg.books[j], groupKey: pg.key, depth: 2, isEncyclical: true, year: yearOf(pg.books[j]) })
+                    }
                 }
             }
         }
@@ -189,6 +204,8 @@ Item {
             out.push({
                 type: "group",
                 key: "group:classics",
+                parentKey: "",
+                depth: 0,
                 title: qsTr("Public-domain classics"),
                 count: classics.length,
                 span: "",
@@ -196,7 +213,7 @@ Item {
             })
             if (open) {
                 for (let i = 0; i < classics.length; ++i)
-                    out.push({ type: "book", book: classics[i], groupKey: "group:classics", isEncyclical: false, year: "" })
+                    out.push({ type: "book", book: classics[i], groupKey: "group:classics", depth: 1, isEncyclical: false, year: "" })
             }
         }
 
@@ -208,6 +225,8 @@ Item {
             out.push({
                 type: "group",
                 key: "group:other",
+                parentKey: "",
+                depth: 0,
                 title: qsTr("Library files"),
                 count: others.length,
                 span: "",
@@ -215,7 +234,7 @@ Item {
             })
             if (open) {
                 for (let i = 0; i < others.length; ++i)
-                    out.push({ type: "book", book: others[i], groupKey: "group:other", isEncyclical: false, year: "" })
+                    out.push({ type: "book", book: others[i], groupKey: "group:other", depth: 1, isEncyclical: false, year: "" })
             }
         }
 
@@ -303,12 +322,15 @@ Item {
                 return
             if (row.type === "group" && row.expanded && query.trim() === "") {
                 setGroupExpanded(row.key, false)
-            } else if (row.type === "book" && row.groupKey) {
-                for (let i = currentIndex - 1; i >= 0; --i) {
-                    if (rows[i].type === "group" && rows[i].key === row.groupKey) {
-                        currentIndex = i
-                        catalogList.positionViewAtIndex(i, ListView.Contain)
-                        break
+            } else {
+                const targetKey = row.type === "group" ? (row.parentKey || "") : (row.groupKey || "")
+                if (targetKey !== "") {
+                    for (let i = currentIndex - 1; i >= 0; --i) {
+                        if (rows[i].type === "group" && rows[i].key === targetKey) {
+                            currentIndex = i
+                            catalogList.positionViewAtIndex(i, ListView.Contain)
+                            break
+                        }
                     }
                 }
             }
@@ -551,7 +573,7 @@ Item {
 
                         RowLayout {
                             anchors.fill: parent
-                            anchors.leftMargin: 10
+                            anchors.leftMargin: 10 + (rowItem.row.depth || 0) * 16
                             anchors.rightMargin: 10
                             spacing: 8
 
@@ -608,7 +630,7 @@ Item {
 
                         RowLayout {
                             anchors.fill: parent
-                            anchors.leftMargin: rowItem.row.groupKey === "recent" ? 12 : 24
+                            anchors.leftMargin: rowItem.row.groupKey === "recent" ? 12 : (14 + (rowItem.row.depth || 1) * 14)
                             anchors.rightMargin: 10
                             spacing: 10
 
