@@ -66,9 +66,10 @@ void typeset(QTextDocument *text, double lineHeight, double paragraphGap, bool j
             changed = true;
         }
         // Justified or ragged is the reader's choice for running text, as it
-        // is on any e-reader; text the book centers or sets right stays so.
+        // is on any e-reader; text the book centers or sets right stays so,
+        // and hanging-indent verse lines stay ragged-right when wrapped.
         const Qt::Alignment horizontal = own.alignment() & Qt::AlignHorizontal_Mask;
-        const bool running = own.headingLevel() == 0 && !code
+        const bool running = own.headingLevel() == 0 && !code && own.textIndent() >= 0
                              && (!own.hasProperty(QTextFormat::BlockAlignment) || horizontal == Qt::AlignLeft
                                  || horizontal == Qt::AlignLeading || horizontal == Qt::AlignJustify);
         if (running) {

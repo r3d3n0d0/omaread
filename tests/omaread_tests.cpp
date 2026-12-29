@@ -6601,23 +6601,27 @@ private slots:
             "id": "imitation",
             "author": "Thomas a Kempis",
             "cover": "assets/covers/imitation.jpg",
-            "books": [["imitation", "The Imitation of Christ", "Imitation", 2, 1, "Standard Ebooks"]],
-            "chapterTitles": { "imitation": ["Book I · I", "Verse"] },
+            "books": [["imitation", "The Imitation of Christ", "Imitation", 3, 1, "Standard Ebooks"]],
+            "chapterTitles": { "imitation": ["Book I · I", "Verse", "Blank Verse"] },
             "chapters": [
                 [[1, 1, "He that followeth me shall not walk in darkness.", [], [[0, 20, 1]]]],
-                [[1, 1, "First line of verse then, rhyming wheel line.", [[0, 7, 0, "1"], [0, 2, 0], [20, 2, 2], [26, 6, 0], [26, 2, 1], [45, 2, 1]], [[26, 33, 1]]]]
+                [[1, 1, "First line of verse then, rhyming wheel line.", [[0, 7, 0, "1"], [0, 2, 0], [20, 2, 2], [26, 6, 0], [26, 2, 1], [45, 2, 1]], [[26, 33, 1]]]],
+                [[1, 1, "Midway upon the journey of our life I found myself within a forest dark,", [[0, 2, 1], [36, 2, 0]], []]]
             ]
         })");
         const auto lib = Book::load(libPath, 2, &error);
         QVERIFY(lib != nullptr);
         QCOMPARE(lib->title, QString("The Imitation of Christ"));
         QCOMPARE(lib->author, QString("Thomas a Kempis"));
-        QCOMPARE(lib->toc.size(), 2);
+        QCOMPARE(lib->toc.size(), 3);
         QVERIFY(!lib->cover(120).isNull());
-        QVERIFY(lib->sections[1].contains("<h3>1</h3>"));
-        QVERIFY(lib->sections[1].contains("margin-left: 1.75qe; text-indent: -1qe; margin-top: 0.25qe; margin-bottom: 0qe\">First line of verse</div>"));
-        QVERIFY(lib->sections[1].contains("margin-left: 4.75qe; text-indent: -1qe; margin-top: 0qe; margin-bottom: 0qe\">then,</div>"));
-        QVERIFY(lib->sections[1].contains("margin-left: 3qe; text-indent: -1qe; margin-top: 0.75qe; margin-bottom: 0.85qe\"><i>rhyming</i> wheel line.</div>"));
+        QVERIFY(lib->sections[1].contains("<h3 style=\"margin-left: 1qe; margin-top: 1qe; margin-bottom: 0.2qe; font-size: 1qe\">1</h3>"));
+        QVERIFY(lib->sections[1].contains("margin-left: 2qe; text-indent: -1qe; margin-top: 0.2qe; margin-bottom: 0qe\">First line of verse</div>"));
+        QVERIFY(lib->sections[1].contains("margin-left: 7.5qe; text-indent: -1qe; margin-top: 0qe; margin-bottom: 0qe\">then,</div>"));
+        QVERIFY(lib->sections[1].contains("margin-left: 4.5qe; text-indent: -1qe; margin-top: 0.8qe; margin-bottom: 0.9qe\"><i>rhyming</i> wheel line.</div>"));
+        // Standard Ebooks first=1 / rest=0 poetry block renders all lines flush at the base indent.
+        QVERIFY(lib->sections[2].contains("margin-left: 2qe; text-indent: -1qe; margin-top: 0.45qe; margin-bottom: 0qe\">Midway upon the journey of our life</div>"));
+        QVERIFY(lib->sections[2].contains("margin-left: 2qe; text-indent: -1qe; margin-top: 0qe; margin-bottom: 0.9qe\">I found myself within a forest dark,</div>"));
 
         // 3. Non-book JSON is cleanly rejected and skipped by folder scan.
         const QString junkPath = files.filePath("package.json");

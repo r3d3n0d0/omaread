@@ -396,7 +396,7 @@ bool Book::loadJson(Error *error) {
 
                 bool isQuote = false;
                 bool isCentered = false;
-                bool hadHeading = false;
+                QStringList headings;
                 struct LineMark {
                     int offset;
                     bool poetry;
@@ -414,10 +414,8 @@ bool Book::loadJson(Error *error) {
                     const int kind = m[1].toInt();
                     if (kind >= 7 && kind <= 9 && m.size() >= 4) {
                         const QString payload = m[3].toString().trimmed();
-                        if (!payload.isEmpty()) {
-                            html += QString("<h3>%1</h3>").arg(payload.toHtmlEscaped());
-                            hadHeading = true;
-                        }
+                        if (!payload.isEmpty())
+                            headings << payload;
                     } else if (kind == 11) {
                         isQuote = true;
                     } else if (kind == 2 || kind == 5) {
@@ -436,6 +434,13 @@ bool Book::loadJson(Error *error) {
                                                    [](const LineMark &lm) { return lm.poetry; });
 
                 if (hasPoetry) {
+                    const double baseEm = isQuote ? 1.5 : 1.0;
+                    const bool hadHeading = !headings.isEmpty();
+                    for (const QString &h : headings) {
+                        html += QString("<h3 style=\"margin-left: %1qe; margin-top: 1qe; margin-bottom: 0.2qe; font-size: 1qe\">%2</h3>")
+                                    .arg(QString::number(baseEm, 'g', 4), h.toHtmlEscaped());
+                    }
+
                     std::stable_sort(lineMarks.begin(), lineMarks.end(),
                                      [](const LineMark &a, const LineMark &b) { return a.offset < b.offset; });
                     // Collapse duplicate offsets (keeping the last mark at each offset) and drop past-end marks.
@@ -471,23 +476,40 @@ bool Book::loadJson(Error *error) {
                                       renderLibrarySlice(text, spans, a, b)});
                     }
 
+                    // Normalize omarchy-library indent codes:
+                    // 1) Standard Ebooks verse blocks mark line 0 with indent=1 and all following lines
+                    //    with indent=0 (block-opener flag, not a first-line indent) -> all flush (0).
+                    // 2) Otherwise subtract the minimum poetry indent in the stanza so base lines sit at 0
+                    //    and explicit sub-indents (e.g. bob-and-wheel, Rossetti canzoni) preserve relative steps.
+                    QList<int> poetryIndents;
+                    for (const RenderedLine &ln : lines)
+                        if (ln.poetry)
+                            poetryIndents << ln.indent;
+                    const bool openerFlag = poetryIndents.size() >= 2 && poetryIndents[0] == 1
+                        && std::all_of(poetryIndents.begin() + 1, poetryIndents.end(),
+                                       [](int v) { return v == 0; });
+                    const int minIndent = poetryIndents.isEmpty()
+                        ? 0
+                        : *std::min_element(poetryIndents.begin(), poetryIndents.end());
+
                     for (int i = 0; i < lines.size(); ++i) {
                         const RenderedLine &ln = lines[i];
                         if (!ln.poetry) {
                             html += QString("<p>%1</p>").arg(ln.html);
                             continue;
                         }
-                        double startEm = 0.75;
-                        if (ln.indent == 1)
-                            startEm = 2.0;
-                        else if (ln.indent == 2)
-                            startEm = 3.75;
-                        else if (ln.indent >= 3)
-                            startEm = 0.75 + ln.indent * 1.5;
+                        const int rel = openerFlag ? 0 : std::max(0, ln.indent - minIndent);
+                        double startEm = baseEm;
+                        if (rel == 1)
+                            startEm = baseEm + 2.5;
+                        else if (rel == 2)
+                            startEm = baseEm + 5.5;
+                        else if (rel >= 3)
+                            startEm = baseEm + 5.5 + (rel - 2) * 2.5;
                         const double marginLeft = startEm + 1.0; // paired with -1qe hanging indent
-                        const double topMargin = ln.stanzaBreak ? 0.75
-                                               : (i == 0 ? (hadHeading ? 0.25 : 0.4) : 0.0);
-                        const double bottomMargin = (i + 1 == lines.size()) ? 0.85 : 0.0;
+                        const double topMargin = ln.stanzaBreak ? 0.8
+                                               : (i == 0 ? (hadHeading ? 0.2 : 0.45) : 0.0);
+                        const double bottomMargin = (i + 1 == lines.size()) ? 0.9 : 0.0;
                         html += QString("<div style=\"margin-left: %1qe; text-indent: -1qe; margin-top: %2qe; margin-bottom: %3qe\">%4</div>")
                                     .arg(QString::number(marginLeft, 'g', 4),
                                          QString::number(topMargin, 'g', 4),
@@ -495,6 +517,8 @@ bool Book::loadJson(Error *error) {
                                          ln.html);
                     }
                 } else {
+                    for (const QString &h : headings)
+                        html += QString("<h3>%1</h3>").arg(h.toHtmlEscaped());
                     const QString rendered = renderLibrarySlice(text, spans, 0, textLen);
                     if (isQuote)
                         html += QString("<blockquote><p>%1</p></blockquote>").arg(rendered);
