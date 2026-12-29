@@ -1133,6 +1133,70 @@ ApplicationWindow {
             }
         }
     }
+    function copyWithCitation() {
+        const raw = selectedText().trim()
+        if (raw === "")
+            return
+        let para = ""
+        if (prose.selectedText !== "") {
+            const lookback = prose.getText(Math.max(0, prose.selectionStart - 2500), prose.selectionEnd)
+            const br = Math.max(lookback.lastIndexOf("\n", prose.selectionStart - Math.max(0, prose.selectionStart - 2500)),
+                                lookback.lastIndexOf("\u2029", prose.selectionStart - Math.max(0, prose.selectionStart - 2500)))
+            const paraLine = br >= 0 ? lookback.slice(br + 1) : lookback
+            const m = paraLine.match(/^\s*(\d{1,3})\.[\s\u00a0]+/)
+            if (m)
+                para = m[1]
+        }
+        const parts = []
+        if (backend.author && backend.author !== "")
+            parts.push(backend.author)
+        if (backend.title && backend.title !== "")
+            parts.push(backend.title)
+        let cite = parts.join(", ")
+        if (para !== "")
+            cite += " §" + para
+        else if (backend.chapterLabel && backend.chapterLabel !== "")
+            cite += " (" + backend.chapterLabel + ")"
+        backend.copyText("\u201c" + raw + "\u201d" + (cite !== "" ? " — " + cite : ""))
+        say(qsTr("Copied with citation"))
+    }
+    function stepBook(delta) {
+        if (!backend.open || !backend.path)
+            return
+        const all = backend.library || []
+        const curPath = backend.path
+        const cur = all.find(b => b.path === curPath)
+        if (!cur)
+            return
+        const dirOf = p => {
+            const s = String(p || "")
+            const slash = s.lastIndexOf("/")
+            return slash >= 0 ? s.slice(0, slash) : ""
+        }
+        let siblings = []
+        if (cur.series && cur.series !== "") {
+            siblings = all.filter(b => b.series === cur.series)
+                          .sort((a, b) => (a.seriesIndex || 0) - (b.seriesIndex || 0)
+                                       || (a.fileName || "").localeCompare(b.fileName || ""))
+        } else {
+            const dir = dirOf(curPath)
+            siblings = all.filter(b => dirOf(b.path) === dir)
+                          .sort((a, b) => (a.title || "").localeCompare(b.title || ""))
+        }
+        const idx = siblings.findIndex(b => b.path === curPath)
+        if (idx < 0)
+            return
+        const next = idx + delta
+        if (next < 0) {
+            say(qsTr("First book in collection"))
+            return
+        }
+        if (next >= siblings.length) {
+            say(qsTr("Last book in collection"))
+            return
+        }
+        backend.openFile(siblings[next].path)
+    }
     // The page on view, as positions in its section, for a bookmark: a
     // bookmark is on the page when it lies between them.
     function bookmarkRange() {
@@ -1628,6 +1692,9 @@ ApplicationWindow {
     Shortcut { sequences: ["N", StandardKey.FindNext]; enabled: win.reading && backend.hitCount > 0; onActivated: backend.nextHit() }
     Shortcut { sequences: ["Shift+N", StandardKey.FindPrevious]; enabled: win.reading && backend.hitCount > 0; onActivated: backend.previousHit() }
     Shortcut { sequences: ["+", "="]; enabled: win.reading; onActivated: win.resize(1) }
+    Shortcut { sequence: "Y"; enabled: win.reading; onActivated: win.copyWithCitation() }
+    Shortcut { sequence: "{"; enabled: win.reading; onActivated: win.stepBook(-1) }
+    Shortcut { sequence: "}"; enabled: win.reading; onActivated: win.stepBook(1) }
     Shortcut { sequence: "-"; enabled: win.reading; onActivated: win.resize(-1) }
     Shortcut { sequence: "0"; enabled: win.reading; onActivated: win.resize(0) }
     Shortcut { sequence: "W"; enabled: win.reading && backend.paged; onActivated: { win.fitWidth = !win.fitWidth; win.zoom = 1; Qt.callLater(win.restore) } }
@@ -1648,6 +1715,10 @@ ApplicationWindow {
     Shortcut { sequence: "Up"; enabled: win.shelfKeys; onActivated: win.moveShelf(Qt.Key_Up) }
     Shortcut { sequence: "Left"; enabled: win.shelfKeys; onActivated: win.moveShelf(Qt.Key_Left) }
     Shortcut { sequence: "Right"; enabled: win.shelfKeys; onActivated: win.moveShelf(Qt.Key_Right) }
+    Shortcut { sequence: "J"; enabled: win.shelfKeys && catalogView.visible; onActivated: win.moveShelf(Qt.Key_Down) }
+    Shortcut { sequence: "K"; enabled: win.shelfKeys && catalogView.visible; onActivated: win.moveShelf(Qt.Key_Up) }
+    Shortcut { sequence: "H"; enabled: win.shelfKeys && catalogView.visible; onActivated: win.moveShelf(Qt.Key_Left) }
+    Shortcut { sequence: "L"; enabled: win.shelfKeys && catalogView.visible; onActivated: win.moveShelf(Qt.Key_Right) }
     Shortcut { sequence: "Home"; enabled: win.shelfKeys && (bookshelf.visible || catalogView.visible); onActivated: win.moveShelf(Qt.Key_Home) }
     Shortcut { sequence: "End"; enabled: win.shelfKeys && (bookshelf.visible || catalogView.visible); onActivated: win.moveShelf(Qt.Key_End) }
     Shortcut { sequence: "PgUp"; enabled: win.shelfKeys && (bookshelf.visible || catalogView.visible); onActivated: win.moveShelf(Qt.Key_PageUp) }
