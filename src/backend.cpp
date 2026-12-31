@@ -1583,6 +1583,7 @@ void Backend::scanFolders() {
     if (!m_watcher.directories().isEmpty())
         m_watcher.removePaths(m_watcher.directories());
     QSet<QString> found;
+    QSet<QString> seenJson;
     QStringList watched;
     for (const QString &folder : std::as_const(m_folders)) {
         if (!QFileInfo(folder).isDir()) {
@@ -1608,6 +1609,7 @@ void Backend::scanFolders() {
                 continue;
             if (info.suffix().compare("json", Qt::CaseInsensitive) == 0) {
                 const QString fullPath = info.absoluteFilePath();
+                seenJson.insert(fullPath);
                 const QString stamp = fileStamp(fullPath);
                 const auto cached = m_jsonBookCache.constFind(fullPath);
                 bool isBook = false;
@@ -1621,6 +1623,14 @@ void Backend::scanFolders() {
                     continue;
             }
             found.insert(info.absoluteFilePath());
+        }
+    }
+    if (found.size() < 5000) {
+        for (auto it = m_jsonBookCache.begin(); it != m_jsonBookCache.end();) {
+            if (!seenJson.contains(it.key()))
+                it = m_jsonBookCache.erase(it);
+            else
+                ++it;
         }
     }
     watched.removeDuplicates();

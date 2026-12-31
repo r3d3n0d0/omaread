@@ -11,6 +11,7 @@
 #include <QJsonObject>
 #include <QRegularExpression>
 #include <QSet>
+#include <QSize>
 
 #include <sys/stat.h>
 
@@ -20,8 +21,32 @@ namespace {
 
 constexpr qint64 maxJsonBookBytes = 32ll * 1024 * 1024;
 constexpr qint64 maxImageBytes = 16ll * 1024 * 1024;
+constexpr qint64 maxBookImageBytes = 64ll * 1024 * 1024;
 
-bool isRegularFileUnder(const QString &rootCanonical, const QString &candidatePath, qint64 maxBytes) {
+struct ResolvedImage {
+    QString canonicalPath;
+    qint64 fileSize = 0;
+};
+
+struct CachedImage {
+    QString key;
+    QSize size;
+};
+
+struct ImageBudget {
+    QHash<QString, QByteArray> *resources = nullptr;
+    QHash<QString, CachedImage> byCanonicalPath;
+    qint64 totalBytes = 0;
+    int nextId = 0;
+};
+
+struct ImageCandidate {
+    QString rootCanonical;
+    QString path;
+};
+
+bool resolveRegularFileUnder(const QString &rootCanonical, const QString &candidatePath, qint64 maxBytes,
+                             ResolvedImage *out) {
     if (rootCanonical.isEmpty() || candidatePath.isEmpty())
         return false;
     struct stat st {};
@@ -33,7 +58,13 @@ bool isRegularFileUnder(const QString &rootCanonical, const QString &candidatePa
     if (canonical.isEmpty())
         return false;
     const QString prefix = rootCanonical.endsWith('/') ? rootCanonical : rootCanonical + '/';
-    return canonical.startsWith(prefix);
+    if (!canonical.startsWith(prefix))
+        return false;
+    if (out) {
+        out->canonicalPath = canonical;
+        out->fileSize = qint64(st.st_size);
+    }
+    return true;
 }
 
 bool isSafeRelativePath(const QString &relPath) {
@@ -48,27 +79,64 @@ bool isSafeRelativePath(const QString &relPath) {
     return !parts.isEmpty();
 }
 
-bool isValidRasterImage(const QByteArray &data) {
+QSize rasterImageSize(const QByteArray &data) {
     if (data.isEmpty())
-        return false;
+        return {};
     QByteArray copy = data;
     QBuffer buffer(&copy);
     buffer.open(QIODevice::ReadOnly);
     QImageReader reader(&buffer);
     const QByteArray format = reader.format().toLower();
-    return !format.isEmpty() && !format.startsWith("svg") && reader.size().isValid();
+    if (format.isEmpty() || format.startsWith("svg"))
+        return {};
+    const QSize size = reader.size();
+    return size.isValid() && size.width() > 0 && size.height() > 0 ? size : QSize{};
 }
 
-QByteArray readSafeImage(const QString &rootCanonical, const QStringList &candidates) {
-    for (const QString &candidate : candidates) {
-        if (!isRegularFileUnder(rootCanonical, candidate, maxImageBytes))
+bool findLibraryCheckoutAssets(const QDir &bookDir, QDir *checkoutRoot, QString *assetsCanonical) {
+    QDir probe = bookDir;
+    for (int depth = 0; depth < 2; ++depth) {
+        const QString name = probe.dirName();
+        if (!probe.cdUp())
+            break;
+        if (name.compare(QStringLiteral("data"), Qt::CaseInsensitive) == 0) {
+            const QDir assetsDir(probe.filePath(QStringLiteral("assets")));
+            const QString rootCanon = probe.canonicalPath();
+            const QString assetsCanon = assetsDir.canonicalPath();
+            if (!rootCanon.isEmpty() && !assetsCanon.isEmpty()) {
+                const QString rootPrefix = rootCanon.endsWith('/') ? rootCanon : rootCanon + '/';
+                if (assetsCanon.startsWith(rootPrefix)) {
+                    *checkoutRoot = probe;
+                    *assetsCanonical = assetsCanon;
+                    return true;
+                }
+            }
+            break;
+        }
+    }
+    return false;
+}
+
+QByteArray readSafeImage(const QList<ImageCandidate> &candidates, qint64 maxBytes, QSize *outSize = nullptr) {
+    if (maxBytes <= 0)
+        return {};
+    const qint64 limit = std::min(maxBytes, maxImageBytes);
+    for (const ImageCandidate &candidate : candidates) {
+        ResolvedImage resolved;
+        if (!resolveRegularFileUnder(candidate.rootCanonical, candidate.path, limit, &resolved))
             continue;
-        QFile f(candidate);
+        QFile f(resolved.canonicalPath);
         if (!f.open(QIODevice::ReadOnly))
             continue;
-        const QByteArray data = f.read(maxImageBytes + 1);
-        if (data.size() <= maxImageBytes && isValidRasterImage(data))
-            return data;
+        const QByteArray data = f.read(limit + 1);
+        if (data.size() > limit)
+            continue;
+        const QSize sz = rasterImageSize(data);
+        if (!sz.isValid())
+            continue;
+        if (outSize)
+            *outSize = sz;
+        return data;
     }
     return {};
 }
@@ -222,44 +290,88 @@ QString renderLibrarySlice(const QString &text, const QJsonArray &spans, int fro
     return html;
 }
 
-QByteArray findCoverBytes(const QString &jsonPath, const QString &coverField) {
+QByteArray findCoverBytes(const QString &jsonPath, const QString &coverField, qint64 remainingBudget) {
     const QFileInfo fi(jsonPath);
     const QDir dir = fi.absoluteDir();
     const QString rootCanonical = dir.canonicalPath();
     if (rootCanonical.isEmpty())
         return {};
-    QStringList candidates;
+    QList<ImageCandidate> candidates;
     if (isSafeRelativePath(coverField)) {
-        candidates << dir.filePath(coverField);
+        candidates << ImageCandidate{rootCanonical, dir.filePath(coverField)};
         const QString fileName = QFileInfo(coverField).fileName();
         if (isSafeRelativePath(fileName)) {
-            candidates << dir.filePath(fileName)
-                       << dir.filePath(QStringLiteral("covers/") + fileName);
+            candidates << ImageCandidate{rootCanonical, dir.filePath(fileName)}
+                       << ImageCandidate{rootCanonical, dir.filePath(QStringLiteral("covers/") + fileName)};
+        }
+        QDir checkoutRoot;
+        QString assetsCanonical;
+        if (findLibraryCheckoutAssets(dir, &checkoutRoot, &assetsCanonical)) {
+            candidates << ImageCandidate{assetsCanonical, checkoutRoot.filePath(coverField)}
+                       << ImageCandidate{assetsCanonical, QDir(assetsCanonical).filePath(coverField)};
         }
     }
-    candidates << dir.filePath(QStringLiteral("cover.jpg"))
-               << dir.filePath(QStringLiteral("cover.jpeg"))
-               << dir.filePath(QStringLiteral("cover.png"))
-               << dir.filePath(QStringLiteral("cover.webp"))
-               << dir.filePath(fi.completeBaseName() + QStringLiteral(".jpg"))
-               << dir.filePath(fi.completeBaseName() + QStringLiteral(".png"));
+    candidates << ImageCandidate{rootCanonical, dir.filePath(QStringLiteral("cover.jpg"))}
+               << ImageCandidate{rootCanonical, dir.filePath(QStringLiteral("cover.jpeg"))}
+               << ImageCandidate{rootCanonical, dir.filePath(QStringLiteral("cover.png"))}
+               << ImageCandidate{rootCanonical, dir.filePath(QStringLiteral("cover.webp"))}
+               << ImageCandidate{rootCanonical, dir.filePath(fi.completeBaseName() + QStringLiteral(".jpg"))}
+               << ImageCandidate{rootCanonical, dir.filePath(fi.completeBaseName() + QStringLiteral(".png"))};
 
-    return readSafeImage(rootCanonical, candidates);
+    return readSafeImage(candidates, remainingBudget);
 }
 
-QByteArray findInlineImageBytes(const QString &jsonPath, const QString &imageField) {
-    if (!isSafeRelativePath(imageField))
+CachedImage loadInlineImage(const QString &jsonPath, const QString &imageField, ImageBudget *budget) {
+    if (!budget || !budget->resources || !isSafeRelativePath(imageField))
         return {};
     const QFileInfo fi(jsonPath);
     const QDir dir = fi.absoluteDir();
     const QString rootCanonical = dir.canonicalPath();
     if (rootCanonical.isEmpty())
         return {};
-    QStringList candidates{dir.filePath(imageField)};
+    QList<ImageCandidate> candidates{ImageCandidate{rootCanonical, dir.filePath(imageField)}};
     const QString fileName = QFileInfo(imageField).fileName();
-    if (isSafeRelativePath(fileName))
-        candidates << dir.filePath(fileName) << dir.filePath(QStringLiteral("images/") + fileName);
-    return readSafeImage(rootCanonical, candidates);
+    if (isSafeRelativePath(fileName)) {
+        candidates << ImageCandidate{rootCanonical, dir.filePath(fileName)}
+                   << ImageCandidate{rootCanonical, dir.filePath(QStringLiteral("images/") + fileName)};
+    }
+    QDir checkoutRoot;
+    QString assetsCanonical;
+    if (findLibraryCheckoutAssets(dir, &checkoutRoot, &assetsCanonical)) {
+        candidates << ImageCandidate{assetsCanonical, checkoutRoot.filePath(imageField)}
+                   << ImageCandidate{assetsCanonical, QDir(assetsCanonical).filePath(imageField)};
+    }
+
+    for (const ImageCandidate &candidate : candidates) {
+        ResolvedImage resolved;
+        if (!resolveRegularFileUnder(candidate.rootCanonical, candidate.path, maxImageBytes, &resolved))
+            continue;
+        if (const auto it = budget->byCanonicalPath.constFind(resolved.canonicalPath);
+            it != budget->byCanonicalPath.constEnd())
+            return *it;
+
+        const qint64 remaining = maxBookImageBytes - budget->totalBytes;
+        if (remaining <= 0 || resolved.fileSize > remaining)
+            return {};
+        const qint64 limit = std::min(remaining, maxImageBytes);
+        QFile f(resolved.canonicalPath);
+        if (!f.open(QIODevice::ReadOnly))
+            continue;
+        const QByteArray data = f.read(limit + 1);
+        if (data.size() > limit)
+            continue;
+        const QSize sz = rasterImageSize(data);
+        if (!sz.isValid())
+            continue;
+
+        const QString key = QString("img_%1_%2").arg(budget->nextId++).arg(QFileInfo(resolved.canonicalPath).fileName());
+        budget->resources->insert(key, data);
+        budget->totalBytes += data.size();
+        const CachedImage entry{key, sz};
+        budget->byCanonicalPath.insert(resolved.canonicalPath, entry);
+        return entry;
+    }
+    return {};
 }
 
 // Structured-section book JSON: { title, author?, subtitle?, date?, series?, series_index?,
@@ -393,7 +505,8 @@ bool Book::loadJson(Error *error) {
         const QJsonObject footnotes = root.value(QStringLiteral("footnotes")).toObject();
         const QJsonArray secArr = root.value(QStringLiteral("sections")).toArray();
 
-        if (const QByteArray cov = findCoverBytes(path, root.value(QStringLiteral("cover")).toString()); !cov.isEmpty()) {
+        if (const QByteArray cov = findCoverBytes(path, root.value(QStringLiteral("cover")).toString(), maxBookImageBytes);
+            !cov.isEmpty()) {
             m_resources.insert(QStringLiteral("cover"), cov);
             m_coverPath = QStringLiteral("cover");
         }
@@ -479,13 +592,17 @@ bool Book::loadJson(Error *error) {
         }
         author = root.value(QStringLiteral("author")).toString().trimmed();
 
-        if (const QByteArray cov = findCoverBytes(path, root.value(QStringLiteral("cover")).toString()); !cov.isEmpty()) {
+        ImageBudget imageBudget;
+        imageBudget.resources = &m_resources;
+
+        if (const QByteArray cov = findCoverBytes(path, root.value(QStringLiteral("cover")).toString(), maxBookImageBytes);
+            !cov.isEmpty()) {
             m_resources.insert(QStringLiteral("cover"), cov);
             m_coverPath = QStringLiteral("cover");
+            imageBudget.totalBytes += cov.size();
         }
 
         int chapterCursor = 0;
-        int imageCounter = 0;
         for (int bIdx = 0; bIdx < booksArr.size() && chapterCursor < chapters.size(); ++bIdx) {
             const QJsonArray bEntry = booksArr[bIdx].toArray();
             if (bEntry.size() < 4)
@@ -536,11 +653,13 @@ bool Book::loadJson(Error *error) {
                         }
                     }
                     if (!imgSrc.isEmpty()) {
-                        if (const QByteArray bytes = findInlineImageBytes(path, imgSrc); !bytes.isEmpty()) {
-                            const QString key = QString("img_%1_%2").arg(imageCounter++).arg(QFileInfo(imgSrc).fileName());
-                            m_resources.insert(key, bytes);
-                            html += QString("<p style=\"text-align: center\"><img src=\"%1\" alt=\"%2\"/></p>")
-                                        .arg(Book::resourceUrl(id, key), text.trimmed().toHtmlEscaped());
+                        if (const CachedImage img = loadInlineImage(path, imgSrc, &imageBudget); !img.key.isEmpty()) {
+                            html += QString("<p style=\"text-align: center; margin-left: centered\">"
+                                            "<img src=\"%1\" width=\"%2\" height=\"%3\" alt=\"%4\"/></p>")
+                                        .arg(Book::resourceUrl(id, img.key))
+                                        .arg(img.size.width())
+                                        .arg(img.size.height())
+                                        .arg(text.trimmed().toHtmlEscaped());
                         }
                         if (!text.trimmed().isEmpty())
                             html += QString("<p style=\"text-align: center; font-style: italic\">%1</p>")
